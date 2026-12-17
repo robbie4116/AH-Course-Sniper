@@ -423,15 +423,9 @@ export function createBot({ config, store, getPoller, getAutoEnlist }) {
     return true;
   }
 
-  /** Owner messages go to your own server's bot channel if set, else by DM. */
-  async function tellOwner(payload, ping) {
-    const sent = config.homeGuildId
-      ? await sendToGuild(config.homeGuildId, payload, ping ? [config.ownerUserId] : []).catch(() => false)
-      : false;
-    if (!sent) {
-      const owner = await client.users.fetch(config.ownerUserId).catch(() => null);
-      await owner?.send(payload).catch((err) => log.error('Could not DM the owner:', err.message));
-    }
+  async function dmOwner(payload) {
+    const owner = await client.users.fetch(config.ownerUserId).catch(() => null);
+    await owner?.send(payload).catch((err) => log.error('Could not DM the owner:', err.message));
   }
 
   /** Called by the poller. */
@@ -448,14 +442,17 @@ export function createBot({ config, store, getPoller, getAutoEnlist }) {
       }
     },
     async sessionProblem(reason) {
-      await tellOwner(msg.loginNeeded({ ownerId: config.ownerUserId, reason }), true);
+      await dmOwner(msg.loginNeeded({ ownerId: config.ownerUserId, reason }));
     },
     async sessionRecovered() {
-      await tellOwner(msg.loginFixed(), false);
+      await dmOwner(msg.loginFixed());
     },
     async autoEnlist(result) {
       const payload = msg.autoEnlistReport({ result, ownerId: config.ownerUserId, mode: store.autoEnlist().mode });
-      await tellOwner(payload, Boolean(payload.content));
+      const sent = config.homeGuildId && await sendToGuild(
+        config.homeGuildId, payload, payload.content ? [config.ownerUserId] : [],
+      ).catch(() => false);
+      if (!sent) await dmOwner(payload);
     },
   };
 

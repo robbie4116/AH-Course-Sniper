@@ -39,8 +39,7 @@ export function loadConfig() {
     ...browserConfig(),
     discordToken: required('DISCORD_TOKEN'),
     clientId: required('DISCORD_CLIENT_ID'),
-    // Your own server. Optional: it gets the owner's login alerts (otherwise they
-    // come by DM), and older single-server data is moved under it.
+    // Optional server for auto-enlist reports and migration of older single-server data.
     homeGuildId: optional('DISCORD_GUILD_ID', null),
     ownerUserId: required('OWNER_USER_ID'),
     pollIntervalMs: int('POLL_INTERVAL_SECONDS', 90, 60) * 1000,
