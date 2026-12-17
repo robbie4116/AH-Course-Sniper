@@ -48,6 +48,16 @@ export function createBot({ config, store, getPoller, getAutoEnlist }) {
       if (interaction.commandName === 'preview') return await preview(interaction);
       if (interaction.commandName === 'browser') return await browserCommand(interaction);
       if (interaction.commandName === 'autoenlist') return await autoEnlistCommand(interaction);
+      if (interaction.commandName === 'allwatches') {
+        if (interaction.user.id !== config.ownerUserId) {
+          return await privately(interaction, msg.privateText.ownerOnly());
+        }
+        return await interaction.reply({
+          ...msg.allWatchedCourses({ courses: store.watchedCourses(), person: personOf(interaction) }),
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: NO_PINGS,
+        });
+      }
 
       const channelId = store.channelFor(interaction.guildId);
       if (!channelId) return await privately(interaction, msg.privateText.notSetUp());

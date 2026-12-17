@@ -38,6 +38,10 @@ export const commands = [
   new SlashCommandBuilder().setName('mywatches').setDescription('List what you are watching.'),
 
   new SlashCommandBuilder()
+    .setName('allwatches')
+    .setDescription('Bot owner only: privately list watched courses across all servers.'),
+
+  new SlashCommandBuilder()
     .setName('sections')
     .setDescription('Show the sections of a course and their open slots right now.')
     .addStringOption((o) =>

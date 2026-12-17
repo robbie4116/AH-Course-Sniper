@@ -302,6 +302,24 @@ export function watchRemoved({ watch, person }) {
   };
 }
 
+export function allWatchedCourses({ courses, person }) {
+  const sorted = [...courses].sort();
+  const list = sorted.map(chip).join('\n');
+  const oversized = list.length > LIMITS.description;
+  return {
+    embeds: [
+      embed({
+        color: COLORS.blurple,
+        author: person,
+        title: 'Monitored courses',
+        description: oversized ? 'The full list is attached.' : list || 'No watches or auto-enlist targets yet.',
+        footer: `${FOOTER} · ${plural(sorted.length, 'course')} from watches and auto-enlist targets`,
+      }),
+    ],
+    ...(oversized ? { files: [{ attachment: Buffer.from(sorted.join('\n'), 'utf8'), name: 'watched-courses.txt' }] } : {}),
+  };
+}
+
 export function watchList({ person, watches, total, max }) {
   // A watch's `notified` holds the sections that were open at the last check.
   // Restricted ones are stored as "key#r" (see alertKey in poller.js).
