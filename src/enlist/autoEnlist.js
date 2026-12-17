@@ -1,0 +1,253 @@
+// Auto-enlist for the bot owner only: when a check round sees one of the
+// owner's target sections open, change the enlistment with "Save & Next".
+//
+// One attempt:
+//   1. Load step 2 and read what the server says is enlisted (the snapshot).
+//   2. Plan: which targets can move now without a clash (plan.js).
+//   3. Save once through the page; the guard lets out only the planned list.
+//   4. Load the page again and compare with the snapshot and the plan.
+//      - matches the plan: done; targets that moved are removed.
+//      - matches the snapshot: nothing happened. A full section just waits;
+//        anything else (clash pop-up, odd answer) pauses auto-enlist.
+//      - anything else: something changed that should not have. Pause and
+//        ping the owner at once.
+// After a successful save it plans again, so a target that was waiting for
+// another one goes next, in the same round.
+//
+// Mode "dry" (the default) does all of it except the save itself: the guard
+// checks the real request and then blocks it.
+
+import { isRestricted, openSlots, SessionExpired } from '../courseFinder.js';
+import { log } from '../log.js';
+import { closeQuietly } from './driver.js';
+import { describeDiff, planSave, SAVE_CODES, sameSelection } from './plan.js';
+
+const MAX_SAVES_PER_RUN = 4;
+// Same open sections again: re-run at most this often. Short, so a course that
+// appears on the enlistment page later, or a slot the page shows a bit late,
+// is caught within minutes. Each re-run is one enlistment page load (~14 requests).
+const RERUN_GAP_MS = 3 * 60 * 1000;
+
+export class AutoEnlister {
+  /**
+   * @param {object} deps
+   * @param {import('../store.js').Store} deps.store
+   * @param {{ load: Function, save: Function }} deps.driver
+   * @param {(fn: () => Promise<any>) => Promise<any>} deps.runOnTab  runs fn on the bot's tab queue
+   * @param {(report: object) => Promise<void>} deps.report  tells the owner
+   * @param {() => boolean} [deps.canRun]  false while logged out
+   */
+  constructor({ store, driver, runOnTab, report, canRun = () => true, maxSaves = MAX_SAVES_PER_RUN, rerunGapMs = RERUN_GAP_MS }) {
+    this.store = store;
+    this.driver = driver;
+    this.runOnTab = runOnTab;
+    this.report = report;
+    this.canRun = canRun;
+    this.maxSaves = maxSaves;
+    this.rerunGapMs = rerunGapMs;
+    this.running = false;
+    this.last = { signature: null, at: 0 };
+  }
+
+  /**
+   * Called during each check round, right after the target courses are
+   * searched, with their sections. Runs when a
+   * target section is open (and not restricted) in the Course Finder.
+   */
+  async afterRound(sectionsByCourse) {
+    const settings = this.store.autoEnlist();
+    if (settings.paused || !settings.targets.length || this.running || !this.canRun()) return;
+
+    const { eligible, open } = openTargets(settings.targets, sectionsByCourse);
+    if (!open.length) {
+      this.last = { signature: null, at: 0 };
+      return;
+    }
+    const signature = `${settings.mode}:${open.sort().join(',')}`;
+    if (signature === this.last.signature && Date.now() - this.last.at < this.rerunGapMs) return;
+    this.last = { signature, at: Date.now() };
+
+    log.info(`Auto-enlist (${settings.mode}): open now: ${open.join(', ')}.`);
+    const result = await this.run({ dryRun: settings.mode !== 'live', eligible, trigger: open });
+    if (worthTelling(result)) await this.report(result).catch((err) => log.error('Could not send the auto-enlist report:', err.message));
+  }
+
+  /**
+   * One run on the tab queue. Never throws; the result says what happened.
+   * @param {{ dryRun: boolean, eligible?: Map<string, Set<string>>, trigger?: string[] }} opts
+   */
+  async run({ dryRun, eligible = new Map(), trigger = [] }) {
+    if (this.running) return { dryRun, trigger, busy: true, saves: [], satisfied: [], holding: [], waiting: [], problems: [] };
+    this.running = true;
+    try {
+      return await this.runOnTab(() => this.#run({ dryRun, eligible, trigger }));
+    } catch (err) {
+      log.error('Auto-enlist failed:', err);
+      return { dryRun, trigger, saves: [], satisfied: [], holding: [], waiting: [], problems: [`Unexpected error: ${err.message}`] };
+    } finally {
+      this.running = false;
+    }
+  }
+
+  /**
+   * The owner now holds `section` for this target. First choice, or any
+   * choice for an "any of these" target: remove the target. Lower choice of a
+   * "best first" target: keep only the sections above it (never move down).
+   */
+  #keepOnlyAbove(targetId, section, result) {
+    const target = this.store.autoEnlist().targets.find((t) => t.id === targetId);
+    if (!target) return;
+    const i = target.sections.indexOf(section);
+    if (i <= 0 || target.priority === 'any') {
+      this.store.removeAutoEnlistTarget(targetId);
+      return;
+    }
+    const higher = target.sections.slice(0, i);
+    const line = `${target.course}: holding ${section}, still trying for ${higher.join(', ')}`;
+    if (!result.holding.includes(line)) result.holding.push(line);
+    if (higher.length === target.sections.length) return;
+    this.store.setAutoEnlistTarget(target.course, higher);
+  }
+
+  async #run({ dryRun, eligible, trigger }) {
+    const result = { dryRun, trigger, saves: [], satisfied: [], holding: [], waiting: [], problems: [], paused: null, danger: false };
+    const pause = (reason) => {
+      this.store.setAutoEnlistPaused(reason);
+      result.paused = reason;
+    };
+
+    for (let i = 0; i < this.maxSaves; i++) {
+      const targets = this.store.autoEnlist().targets;
+      if (!targets.length) break;
+
+      let state;
+      let plan;
+      let outcome;
+      try {
+        state = await this.driver.load({ dryRun });
+      } catch (err) {
+        result.problems.push(
+          err instanceof SessionExpired ? 'Archers Hub was logged out. Will try again next round.' : `Could not load the enlistment page: ${err.message}`,
+        );
+        return result;
+      }
+      try {
+        plan = planSave(targets, state, eligible);
+        if (plan.problems.length) {
+          result.problems.push(...plan.problems);
+          pause('The enlistment page did not match your saved enlistment.');
+          return result;
+        }
+        for (const s of plan.satisfied) {
+          this.store.removeAutoEnlistTarget(s.target.id);
+          result.satisfied.push(`${s.target.course} ${s.section}`);
+        }
+        for (const t of plan.trimmed) this.#keepOnlyAbove(t.target.id, t.holding, result);
+        result.waiting = plan.waiting.map((w) => `${w.target.course} (${w.target.sections.join(', ')}): ${w.reason}`);
+        if (!plan.changes.length) return result;
+        // A failure part-way may still have sent the save, so it is checked like any other attempt.
+        outcome = await this.driver
+          .save(state, plan.changes, plan.expected)
+          .catch((err) => ({ kind: 'error', reason: err.message }));
+      } finally {
+        await closeQuietly(state);
+      }
+
+      // Read the result back from the server, with every write blocked.
+      let after;
+      try {
+        after = await this.driver.load({ dryRun: true });
+      } catch (err) {
+        result.problems.push(`Could not check the enlistment after the attempt: ${err.message}`);
+        if (outcome.kind === 'sent') result.danger = true;
+        pause('Could not check the result of a save. Check your enlistment by hand.');
+        return result;
+      } finally {
+        await closeQuietly(after);
+      }
+
+      const step = {
+        changes: plan.changes.map((c) => `${c.course} ${c.fromName ?? '(not enlisted)'} → ${c.toName}`),
+        outcome: describeOutcome(outcome),
+        diff: describeDiff(state.registered, after.registered, state.codeOf),
+        result: null,
+      };
+      result.saves.push(step);
+
+      if (sameSelection(after.registered, plan.expected)) {
+        // Top choice: target done. Lower choice: keep trying only for the ones above it.
+        for (const c of plan.changes) this.#keepOnlyAbove(c.targetId, c.toName, result);
+        if (outcome.kind === 'sent') {
+          step.result = 'done';
+          continue; // plan again: a waiting target may fit now
+        }
+        // The planned change is saved, but the bot lost track part-way.
+        step.result = 'done-unclear';
+        pause('A save went through, but the bot lost track of it part-way. It matches the plan; check it anyway.');
+        return result;
+      }
+      if (sameSelection(after.registered, state.registered)) {
+        if (dryRun) {
+          step.result = outcome.kind === 'blocked' && outcome.check?.ok ? 'dry-ok' : 'dry-problem';
+          return result;
+        }
+        if ((outcome.kind === 'sent' && outcome.code === '4') || (outcome.kind === 'stopped' && outcome.filled)) {
+          step.result = 'full'; // someone took the slot first: keep waiting
+          return result;
+        }
+        step.result = 'not-saved';
+        pause(`An attempt did not go through: ${step.outcome}`);
+        return result;
+      }
+      step.result = 'danger';
+      result.danger = true;
+      pause('Your enlistment changed in a way that was not planned. Check it now.');
+      return result;
+    }
+    return result;
+  }
+}
+
+/** Which target sections are open and unrestricted in this round's Course Finder data. */
+export function openTargets(targets, sectionsByCourse) {
+  const eligible = new Map();
+  const open = [];
+  for (const t of targets) {
+    const sections = sectionsByCourse.get(t.course);
+    if (!sections) continue;
+    const names = new Set(
+      sections.filter((s) => openSlots(s) > 0 && !isRestricted(s)).map((s) => String(s.section).toUpperCase()),
+    );
+    eligible.set(t.course, names);
+    for (const name of t.sections) if (names.has(name)) open.push(`${t.course} ${name}`);
+  }
+  return { eligible, open };
+}
+
+export function describeOutcome(o) {
+  switch (o?.kind) {
+    case 'sent':
+      return `saved request sent; the site answered ${o.code ?? '(nothing)'}${SAVE_CODES[o.code] ? ` (${SAVE_CODES[o.code]})` : ''}`;
+    case 'blocked':
+      return o.check?.ok
+        ? 'the bot stopped the save request on purpose (dry run). It matched the plan exactly'
+        : `the bot stopped the save request: ${o.check?.problems?.join(' ') ?? 'it did not match the plan'}`;
+    case 'popup':
+      return `the site showed a pop-up and saved nothing: "${o.text}"`;
+    case 'toast':
+      return `the site showed a warning and saved nothing: "${o.text}"`;
+    case 'stopped':
+      return `stopped before saving: ${o.reason}`;
+    case 'error':
+      return `the attempt failed part-way: ${o.reason}`;
+    case 'timeout':
+      return 'nothing happened within 45 seconds of pressing Save & Next';
+    default:
+      return 'unknown';
+  }
+}
+
+/** Automatic runs stay quiet when nothing happened (targets just waiting). */
+export function worthTelling(r) {
+  return Boolean(r.saves.length || r.satisfied.length || r.problems.length || r.paused || r.danger);
+}

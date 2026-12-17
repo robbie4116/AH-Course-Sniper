@@ -1,0 +1,27 @@
+{
+  "name": "ah-bot",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Discord bot that pings watchers when a full DLSU Archers Hub class section opens up.",
+  "type": "module",
+  "main": "src/index.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "browser": "node scripts/open-browser.js",
+    "discover": "node scripts/discover.js",
+    "register": "node scripts/register-commands.js",
+    "try": "node scripts/try-course.js",
+    "preview": "node scripts/preview-messages.js",
+    "autoenlist-dry": "node scripts/autoenlist-dry.js",
+    "check": "node --check src/index.js && node --check src/config.js && node --check src/store.js && node --check src/browser.js && node --check src/courseFinder.js && node --check src/poller.js && node --check src/discord.js && node --check src/commands.js && node --check src/log.js && node --check src/watchCheck.js && node --check src/format.js && node --check src/messages.js && node --check src/previews.js && node --check src/timings.js && node --check src/enlist/plan.js && node --check src/enlist/driver.js && node --check src/enlist/autoEnlist.js && node --check scripts/preview-messages.js && node --check scripts/try-course.js && node --check scripts/autoenlist-dry.js && node --check scripts/discover.js && node --check scripts/register-commands.js && node --check scripts/open-browser.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "discord.js": "^14.16.3",
+    "dotenv": "^16.4.7",
+    "playwright-core": "^1.49.1"
+  }
+}
