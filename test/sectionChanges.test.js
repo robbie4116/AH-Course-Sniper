@@ -119,14 +119,20 @@ test('courses nobody watches are forgotten', () => {
 
 test('messages: new-section alert and removed-section notice', () => {
   const alert = slotAlert({ section: sec('2', 'S12', 30), userIds: ['u1'], courseFinderUrl: 'https://x', term: null, isNew: true });
-  assert.match(alert.content, /^New section · Slot open for <@u1>/);
-  assert.match(alert.embeds[0].description, /New section/);
+  assert.equal(alert.content, 'New section open for <@u1>');
+  assert.equal(alert.embeds[0].description, '🟢 **10** of **40** seats open · 🆕 New');
+  const restricted = slotAlert({ section: { ...sec('2', 'S12', 30), remark: 'RESTRICTED' }, userIds: ['u1'], isNew: true });
+  assert.equal(restricted.content, 'New restricted section open for <@u1>');
+  assert.equal(restricted.embeds[0].description, '🔒 **10** of **40** seats open · **Restricted** · 🆕 New');
   assert.doesNotMatch(slotAlert({ section: sec('2', 'S12', 30), userIds: ['u1'], courseFinderUrl: 'https://x' }).content, /New/);
 
-  const removed = sectionRemoved({ course: 'GERIZAL', sections: ['S12', 'S13'], ended: ['u1'], stillWatching: ['u2', 'u1'] });
-  assert.equal(removed.content, 'Sections removed for <@u1> <@u2>');
-  assert.equal(removed.embeds[0].title, '2 sections removed from GERIZAL');
-  assert.match(removed.embeds[0].description, /\*\*GERIZAL S12\*\* and \*\*GERIZAL S13\*\* are no longer listed/);
-  assert.match(removed.embeds[0].description, /Removed from watch lists: <@u1>/);
-  assert.match(removed.embeds[0].description, /Still watching the rest of \*\*GERIZAL\*\*: <@u2> <@u1>/);
+  const one = sectionRemoved({ course: 'GERIZAL', sections: ['S12'], ended: ['u1'], stillWatching: ['u2'] });
+  assert.equal(one.content, 'Section removed for <@u1> <@u2>');
+  assert.equal(one.embeds[0].title, 'GERIZAL S12 removed');
+  assert.equal(one.embeds[0].description, 'No longer listed this term.\nWatch ended: <@u1>\nStill watching other GERIZAL sections: <@u2>');
+
+  const many = sectionRemoved({ course: 'GERIZAL', sections: ['S12', 'S13', 'S14'], stillWatching: ['u2'] });
+  assert.equal(many.content, 'Sections removed for <@u2>');
+  assert.equal(many.embeds[0].title, 'GERIZAL · 3 sections removed');
+  assert.equal(many.embeds[0].description, '**S12**, **S13** and **S14** are no longer listed this term.\nStill watching other GERIZAL sections: <@u2>');
 });

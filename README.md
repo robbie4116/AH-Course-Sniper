@@ -95,7 +95,7 @@ LC courses only. A code that isn't suggested can still be typed in full.
 The bot remembers which sections each watched course had (`sections` in
 `data/state.json`), so it notices when Archers Hub adds or takes one down.
 - **Added:** a whole-course watch already covers it. Its first open-slot ping
-  says 🆕 New section. A new section that starts full pings once a seat opens.
+  is marked 🆕 New. A new section that starts full pings once a seat opens.
 - **Removed:** after a section is missing for 3 checks in a row (about 5
   minutes), the bot posts a notice. Whole-course watchers are told and keep
   their watch. A watch on just that section is deleted, and its owner is told.

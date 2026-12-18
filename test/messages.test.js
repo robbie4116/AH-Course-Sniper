@@ -124,18 +124,18 @@ test('/mywatches marks each watch open or full', () => {
   assert.match(e.footer.text, /2 of 7 used/);
 });
 
-test('restricted sections: own mark, honest counts, hint for a bare RESTRICTED', () => {
+test('restricted sections: own mark, honest counts, no who-is-it-for hint', () => {
   const sections = [s('1', 'N90A', 3), { ...s('2', 'N91', 5), remark: 'RESTRICTED' }, s('3', 'Z14', 20)];
   const e = msg.sectionList({ course: 'LCFILIA', sections, term: null }).embeds[0];
   assert.equal(e.title, 'LCFILIA · 1 of 3 sections open · 1 restricted');
   assert.equal(e.fields[0].name, '🟢 N90A · 17 of 20 open');
   assert.equal(e.fields[1].name, '🔒 N91 · 15 of 20 open · Restricted');
-  assert.doesNotMatch(e.fields[1].value, /🔒|Restricted|Check who/); // said once, not per section
-  assert.equal(e.footer.text, 'AH Slot Watcher · Check who restricted sections are open to on Archers Hub.');
+  assert.doesNotMatch(e.fields[1].value, /🔒|Restricted|Check who/); // the heading already says it
+  assert.equal(e.footer.text, 'AH Slot Watcher');
 
   const onlyRestricted = msg.sectionList({ course: 'LCFILIA', sections: sections.slice(1), term: null }).embeds[0];
   assert.equal(onlyRestricted.color, msg.COLORS.blurple);
-  assert.equal(onlyRestricted.description, "Only restricted sections have open seats. Check who they're open to on Archers Hub.");
+  assert.equal(onlyRestricted.description, 'Only restricted sections have open seats.');
 
   const named = { ...sections[1], remark: 'RESTRICTED TO BS-PSY' };
   const n = msg.sectionList({ course: 'LCFILIA', sections: [named], term: null }).embeds[0];
@@ -144,7 +144,7 @@ test('restricted sections: own mark, honest counts, hint for a bare RESTRICTED',
 
   const alert = msg.slotAlert({ section: sections[1], userIds: ['9'] });
   assert.match(alert.content, /^Restricted slot open for <@9>/);
-  assert.equal(alert.embeds[0].description, "🔒 **15** of **20** seats open · **Restricted**\nCheck who it's open to on Archers Hub.");
+  assert.equal(alert.embeds[0].description, "🔒 **15** of **20** seats open · **Restricted**");
   const lifted = msg.slotAlert({ section: sections[0], userIds: ['9'], lifted: true });
   assert.match(lifted.content, /^Restriction lifted for/);
 });

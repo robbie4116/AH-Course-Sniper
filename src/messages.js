@@ -101,11 +101,6 @@ function openSectionField(s) {
   };
 }
 
-/** Said once per card (not per section) when a restricted remark doesn't say who it's for. */
-const CHECK_ONE = "Check who it's open to on Archers Hub.";
-const CHECK_MANY = "Check who they're open to on Archers Hub.";
-const CHECK_SOME = 'Check who restricted sections are open to on Archers Hub.';
-
 /** A remark that is just "RESTRICTED" adds nothing to the 🔒 in the heading. */
 const bareRestricted = (s) => /^restricted\.?$/i.test(s.remark ?? '');
 
@@ -160,16 +155,17 @@ export function slotAlert({ section: s, userIds, courseFinderUrl, term, lifted =
   fields.push({ name: 'Schedule', value: scheduleLines(s.meetings) });
 
   const seats = `**${openSlots(s)}** of **${s.capacity}** seats open`;
-  const lines = [restricted ? `${RESTRICTED} ${seats} · **Restricted**` : `${OPEN} ${seats}`];
-  if (isNew) lines.push('🆕 New section, added on Archers Hub.');
+  const newTag = isNew ? ' · 🆕 New' : '';
+  const lines = [restricted ? `${RESTRICTED} ${seats} · **Restricted**${newTag}` : `${OPEN} ${seats}${newTag}`];
   if (lifted) lines.push('🔓 No longer restricted.');
   const remark = remarkLine(s);
   if (remark) lines.push(remark);
-  else if (restricted) lines.push(CHECK_ONE);
 
-  const what = restricted ? 'Restricted slot open' : lifted ? 'Restriction lifted' : 'Slot open';
+  const what = isNew
+    ? restricted ? 'New restricted section open' : 'New section open'
+    : restricted ? 'Restricted slot open' : lifted ? 'Restriction lifted' : 'Slot open';
   return {
-    content: `${isNew ? 'New section · ' : ''}${what} for ${userIds.map(user).join(' ')}`,
+    content: `${what} for ${userIds.map(user).join(' ')}`,
     embeds: [
       embed({
         color: restricted ? COLORS.orange : COLORS.green,
@@ -192,14 +188,15 @@ export function slotAlert({ section: s, userIds, courseFinderUrl, term, lifted =
  * @param {string[]} p.ended  people whose one-section watch was removed
  */
 export function sectionRemoved({ course, sections, stillWatching = [], ended = [], term }) {
-  const names = sections.map((name) => `**${course} ${name}**`);
-  const listed = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
-  const lines = [`${listed} ${names.length === 1 ? 'is' : 'are'} no longer listed on Archers Hub.`];
-  if (ended.length) lines.push(`Removed from watch lists: ${ended.map(user).join(' ')}`);
-  if (stillWatching.length) lines.push(`Still watching the rest of **${course}**: ${stillWatching.map(user).join(' ')}`);
-  const title = `${plural(sections.length, 'section')} removed from ${course}`;
+  const one = sections.length === 1;
+  const names = sections.map((name) => `**${name}**`);
+  const listed = one ? '' : `${names.slice(0, -1).join(', ')} and ${names.at(-1)} are `;
+  const lines = [`${one ? 'No' : `${listed}no`} longer listed this term.`];
+  if (ended.length) lines.push(`Watch ended: ${ended.map(user).join(' ')}`);
+  if (stillWatching.length) lines.push(`Still watching other ${course} sections: ${stillWatching.map(user).join(' ')}`);
+  const title = one ? `${course} ${sections[0]} removed` : `${course} · ${plural(sections.length, 'section')} removed`;
   return {
-    content: `${names.length === 1 ? 'Section' : 'Sections'} removed for ${[...new Set([...ended, ...stillWatching])].map(user).join(' ')}`,
+    content: `${one ? 'Section' : 'Sections'} removed for ${[...new Set([...ended, ...stillWatching])].map(user).join(' ')}`,
     embeds: [
       embed({
         color: COLORS.orange,
@@ -288,7 +285,7 @@ export function watchAdded({ watch, person, sections }) {
         : { name: 'Enlisted', value: `${s.enrolled} / ${s.capacity}`, inline: true },
     ];
     if (s.teacher) fields.push({ name: 'Teacher', value: s.teacher, inline: true });
-    const note = remarkLine(s) || (isRestricted(s) ? CHECK_ONE : '');
+    const note = remarkLine(s);
     if (note) fields.push({ name: 'Note', value: note });
     fields.push(scheduleField(s));
     return {
@@ -320,7 +317,7 @@ export function watchAdded({ watch, person, sections }) {
         ...card,
         description: counts(sections),
         fields: openSectionFields(open, OPEN_BLOCKS_IN_WATCH, `See them all with \`/sections ${watch.course}\``),
-        footer: `Open sections ping only if they fill up and open again.${open.some(bareRestricted) ? ` ${CHECK_SOME}` : ''}`,
+        footer: 'Open sections ping only if they fill up and open again.',
       }),
     ],
   };
@@ -398,15 +395,13 @@ export function sectionList({ course, sections, term, courseFinderUrl, person })
       embed({
         color: free ? COLORS.green : COLORS.blurple,
         author: person ?? { name: term ? `Archers Hub · ${term}` : 'Archers Hub' },
-        footer: [FOOTER, person ? term : null, free && open.some(bareRestricted) ? CHECK_SOME : null]
-          .filter(Boolean)
-          .join(' · '),
+        footer: [FOOTER, person ? term : null].filter(Boolean).join(' · '),
         title: `${course} · ${free} of ${plural(sections.length, 'section')} open${restricted ? ` · ${restricted} restricted` : ''}`,
         url: courseFinderUrl,
         description: !open.length
           ? `${FULL} Every section is full right now.`
           : !free
-            ? `Only restricted sections have open seats.${open.some(bareRestricted) ? ` ${CHECK_MANY}` : ''}`
+            ? 'Only restricted sections have open seats.'
             : undefined,
         fields,
       }),
@@ -465,7 +460,7 @@ export function help({ max, channelId, intervalSeconds }) {
             value: [
               '• Any course offered this term works. Start typing its code to see suggestions.',
               '• You get one ping per opening. If the section fills and opens again, you get pinged again.',
-              '• Watching a whole course covers sections added later. Their ping says 🆕 New section.',
+              '• Watching a whole course covers sections added later. Their ping is marked 🆕 New.',
               "• If a section is taken down, you're told. A watch on just that section is removed.",
               '• Slots go fast. Enlist as soon as you see the ping.',
             ].join('\n'),
