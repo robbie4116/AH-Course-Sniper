@@ -16,6 +16,9 @@ const DAY = { MONDAY: 1, TUESDAY: 2, WEDNESDAY: 3, THURSDAY: 4, FRIDAY: 5, SATUR
 /** Biggest number of targets changed in one save (a combined save). */
 export const MAX_COMBINED = 3;
 
+/** Why a target course is not on the enlistment page at all. */
+export const NOT_LISTED = "isn't on your enlistment page's step 2 course list, so it can't be enlisted there";
+
 /** "S11 {Avail. Slots: 10}" -> { name: 'S11', slots: 10 }. Slots null when not shown. */
 export function parseOption(text) {
   const t = String(text ?? '').trim();
@@ -147,7 +150,10 @@ function* choices(lists, i = 0, picked = []) {
  *   sections in priority order. priority 'best' (default) keeps trying for higher
  *   sections after landing on a lower one; 'any' is done once in any of them.
  * @param {{ grid: object[], registered: Map<string,string>, schedules: Map<string, object[]|null>, oneKindPerSave?: boolean }} state
- *   A grid row may carry `kind` ('add' | 'change') and `locked` (why it can't be changed now).
+ *   A grid row may carry `kind` ('add' | 'change'), `locked` (why it can't be changed now) and
+ *   `blocked` (the lock is the page refusing the course, not a passing state).
+ *   The state may carry `covers(course)` (false: the page wasn't read for it this run)
+ *   and `notListed` (the reason to give for a course the page doesn't list).
  * @param {Map<string, Set<string>>} [eligible]  course -> section names the Course
  *   Finder showed open and unrestricted. A course missing here is not limited.
  * @returns {{
@@ -155,7 +161,8 @@ function* choices(lists, i = 0, picked = []) {
  *   satisfied: object[],                targets already in their first choice
  *   trimmed: Array<{ target, holding, sections }>  targets holding a lower choice:
  *                                       only `sections` (the ones above it) are still wanted
- *   waiting: Array<{ target, reason }>, targets that can't move now
+ *   waiting: Array<{ target, reason, blocked? }>, targets that can't move now;
+ *                                       blocked: the page won't let you enlist in it at all
  *   changes: object[],                  what to change in this save ([] = nothing)
  *   expected: Map<string,string>|null,  the exact selection the save must send
  * }}
@@ -173,8 +180,17 @@ export function planSave(targets, state, eligible = new Map()) {
   const active = []; // { target, row, candidates }
   for (const target of targets) {
     const rows = grid.filter((r) => r.code === target.course);
-    if (rows.length !== 1) {
-      result.waiting.push({ target, reason: rows.length ? 'shows more than once on the page' : 'is not in your step 2 course list' });
+    if (rows.length > 1) {
+      result.waiting.push({ target, reason: 'shows more than once on the page' });
+      continue;
+    }
+    if (!rows.length) {
+      // A page read only in part this run (Add/Drop) says which courses it didn't look at.
+      if (state.covers && !state.covers(target.course)) {
+        result.waiting.push({ target, reason: 'not checked this run' });
+      } else {
+        result.waiting.push({ target, reason: state.notListed ?? NOT_LISTED, blocked: true });
+      }
       continue;
     }
     const [row] = rows;
@@ -191,7 +207,7 @@ export function planSave(targets, state, eligible = new Map()) {
     // A row the page won't let the bot change (e.g. a course already saved on
     // Add/Drop, or one that can't be added): wait, with the reason.
     if (row.locked) {
-      result.waiting.push({ target, reason: row.locked });
+      result.waiting.push({ target, reason: row.locked, ...(row.blocked ? { blocked: true } : {}) });
       continue;
     }
     const wanted = held > 0 ? target.sections.slice(0, held) : target.sections;

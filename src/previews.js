@@ -173,6 +173,28 @@ function autoEnlistPreviews({ person, who }) {
       },
       'live',
     ),
+    report(
+      "Auto-enlist: a course can't be added on Add/Drop (pings you once)",
+      {
+        ...base,
+        dryRun: false,
+        trigger: ['CSC700M G01'],
+        blocked: ["CSC700M (G01): isn't on your Add/Drop page's Add course list, so you may not be allowed to add it"],
+        newBlocked: true,
+      },
+      'live',
+    ),
+    report(
+      "Auto-enlist: a course isn't on the enlistment page (pings you once)",
+      {
+        ...base,
+        dryRun: false,
+        trigger: ['CSC700M G01'],
+        blocked: ["CSC700M (G01): isn't on your enlistment page's step 2 course list, so it can't be enlisted there"],
+        newBlocked: true,
+      },
+      'live',
+    ),
     report('Auto-enlist: section filled first', { ...base, dryRun: false, saves: [step('full', 'stopped before saving: GERIZAL S11 filled up before saving.')], waiting: ['LCLSTRI (Y03): none of its sections has a slot'] }, 'live'),
     report('Auto-enlist: already in first choice', { ...base, dryRun: false, satisfied: ['GERIZAL S11'] }, 'live'),
     report(

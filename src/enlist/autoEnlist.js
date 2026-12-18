@@ -25,6 +25,7 @@
 import { isRestricted, openSlots, SessionExpired } from '../courseFinder.js';
 import { log } from '../log.js';
 import { closeQuietly } from './driver.js';
+import { planMissing } from './addDropPlan.js';
 import { describeDiff, planSave, SAVE_CODES, sameSelection } from './plan.js';
 
 const MAX_SAVES_PER_RUN = 4;
@@ -32,6 +33,12 @@ const MAX_SAVES_PER_RUN = 4;
 // appears on the enlistment page later, or a slot the page shows a bit late,
 // is caught within minutes. Each re-run is one enlistment page load (~14 requests).
 const RERUN_GAP_MS = 3 * 60 * 1000;
+// A target the page won't let you enlist in (not on the page, can't be added)
+// is told once. It is still tried at the normal pace (it may show up later),
+// quietly: you're told again only if the reason changes or you set it again.
+
+const blockKey = (t) => `${t.course}|${t.sections.join(",")}|${t.priority ?? "best"}`;
+const targetLine = (w) => `${w.target.course} (${w.target.sections.join(", ")}): ${w.reason}`;
 
 export class AutoEnlister {
   /**
@@ -42,7 +49,9 @@ export class AutoEnlister {
    * @param {(report: object) => Promise<void>} deps.report  tells the owner
    * @param {() => boolean} [deps.canRun]  false while logged out
    */
-  constructor({ store, driver, runOnTab, report, canRun = () => true, maxSaves = MAX_SAVES_PER_RUN, rerunGapMs = RERUN_GAP_MS }) {
+  constructor({
+    store, driver, runOnTab, report, canRun = () => true, maxSaves = MAX_SAVES_PER_RUN, rerunGapMs = RERUN_GAP_MS,
+  }) {
     this.store = store;
     this.driver = driver;
     this.runOnTab = runOnTab;
@@ -52,7 +61,14 @@ export class AutoEnlister {
     this.rerunGapMs = rerunGapMs;
     this.running = false;
     this.last = { signature: null, at: 0 };
+    this.blocked = new Map(); // blockKey(target) -> reason already told
   }
+
+  /** Forget that a course couldn't be enlisted (the owner just set its target again). */
+  forget(course) {
+    for (const key of this.blocked.keys()) if (key.startsWith(`${course}|`)) this.blocked.delete(key);
+  }
+
 
   /**
    * Called during each check round, right after the target courses are
@@ -114,8 +130,32 @@ export class AutoEnlister {
     this.store.setAutoEnlistTarget(target.course, higher);
   }
 
+  /**
+   * Remember targets the page won't let you enlist in, and say so once.
+   * A target seen in any other state is forgotten, so a later block is told again.
+   */
+  #noteBlocked(plan, result) {
+    for (const w of plan.waiting) {
+      const key = blockKey(w.target);
+      if (!w.blocked) {
+        if (w.reason !== 'not checked this run') this.blocked.delete(key);
+        continue;
+      }
+      const line = targetLine(w);
+      if (!result.blocked.includes(line)) result.blocked.push(line);
+      if (this.blocked.get(key) !== w.reason) result.newBlocked = true;
+      this.blocked.set(key, w.reason);
+    }
+    for (const t of [...plan.satisfied, ...plan.trimmed]) this.blocked.delete(blockKey(t.target));
+  }
+
   async #run({ dryRun, eligible, trigger }) {
-    const result = { dryRun, trigger, saves: [], satisfied: [], holding: [], waiting: [], problems: [], paused: null, danger: false };
+    const result = { dryRun, trigger, saves: [], satisfied: [], holding: [], waiting: [], blocked: [], newBlocked: false, problems: [], paused: null, danger: false };
+    // The courses to look at: the ones open now, or every target (a test run).
+    const courses = () => {
+      const open = [...new Set(trigger.map((t) => String(t).split(" ")[0]))];
+      return open.length ? open : this.store.autoEnlist().targets.map((t) => t.course);
+    };
     const pause = (reason) => {
       this.store.setAutoEnlistPaused(reason);
       result.paused = reason;
@@ -129,7 +169,7 @@ export class AutoEnlister {
       let plan;
       let outcome;
       try {
-        state = await this.driver.load({ dryRun });
+        state = await this.driver.load({ dryRun, courses: courses() });
       } catch (err) {
         result.problems.push(
           err instanceof SessionExpired ? 'Archers Hub was logged out. Will try again next round.' : `Could not load the enlistment or Add/Drop page: ${err.message}`,
@@ -137,7 +177,8 @@ export class AutoEnlister {
         return result;
       }
       try {
-        plan = planSave(targets, state, eligible);
+        // Add/Drop's quick read already showed every course is still missing: no view was opened.
+        plan = state.missing ? planMissing(targets, state.missing) : planSave(targets, state, eligible);
         if (state.problems?.length) plan.problems.unshift(...state.problems);
         if (plan.problems.length) {
           result.problems.push(...plan.problems);
@@ -149,7 +190,8 @@ export class AutoEnlister {
           result.satisfied.push(`${s.target.course} ${s.section}`);
         }
         for (const t of plan.trimmed) this.#keepOnlyAbove(t.target.id, t.holding, result);
-        result.waiting = plan.waiting.map((w) => `${w.target.course} (${w.target.sections.join(', ')}): ${w.reason}`);
+        this.#noteBlocked(plan, result);
+        result.waiting = plan.waiting.filter((w) => !w.blocked && w.reason !== 'not checked this run').map(targetLine);
         if (!plan.changes.length) return result;
         // A failure part-way may still have sent the save, so it is checked like any other attempt.
         outcome = await this.driver
@@ -162,7 +204,7 @@ export class AutoEnlister {
       // Read the result back from the server, with every write blocked.
       let after;
       try {
-        after = await this.driver.load({ dryRun: true });
+        after = await this.driver.load({ dryRun: true, courses: courses() });
       } catch (err) {
         result.problems.push(`Could not check the enlistment after the attempt: ${err.message}`);
         if (outcome.kind === 'sent') result.danger = true;
@@ -228,8 +270,8 @@ export class AutoEnlister {
 const pageName = (state) => (state?.via === 'adddrop' ? 'Add/Drop page' : 'enlistment page');
 
 /**
- * After an add on Add/Drop: does the seat look held? "Shows as enlisted" (on
- * the Change of Section list) means yes. Saved but not listed there may be a
+ * After an add on Add/Drop: does the seat look held? Shown as enlisted on
+ * Add/Drop, or listed on your enlistment profile, means yes. Saved but not listed there may be a
  * draft that only counts after Final Submit. Slot counts are only a hint:
  * other students move them too.
  */
@@ -240,9 +282,12 @@ export function seatLines(changes, after) {
     const id = String(c.courseId);
     const slotsAfter = after.grid?.find((r) => r.courseId === id)?.options.find((o) => o.id === String(c.toId))?.slots;
     const slots = Number.isFinite(c.slots) && Number.isFinite(slotsAfter) ? ` (open slots ${c.slots} → ${slotsAfter})` : '';
+    const onAddDrop = after.enlisted?.get(id) === String(c.toId);
+    const onProfile = Boolean(after.profile?.has(String(c.course).toUpperCase()));
+    const where = onAddDrop && onProfile ? 'on Add/Drop and on your enlistment profile' : onAddDrop ? 'on Add/Drop' : 'on your enlistment profile';
     lines.push(
-      after.enlisted?.get(id) === String(c.toId)
-        ? `${c.course} ${c.toName}: seat held. It shows as enlisted${slots}.`
+      onAddDrop || onProfile
+        ? `${c.course} ${c.toName}: seat held. It shows as enlisted ${where}${slots}.`
         : `${c.course} ${c.toName}: saved, but not shown as enlisted yet. It may only count after Final Submit; do that by hand if you want it locked in${slots}.`,
     );
   }
@@ -292,5 +337,5 @@ export function describeOutcome(o) {
 
 /** Automatic runs stay quiet when nothing happened (targets just waiting). */
 export function worthTelling(r) {
-  return Boolean(r.saves.length || r.satisfied.length || r.problems.length || r.paused || r.danger);
+  return Boolean(r.saves.length || r.satisfied.length || r.problems.length || r.paused || r.danger || r.newBlocked);
 }

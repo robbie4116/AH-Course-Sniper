@@ -255,6 +255,7 @@ export function createBot({ config, store, getPoller, getAutoEnlist }) {
         }
         const priority = interaction.options.getString('priority') ?? 'best';
         const how = store.setAutoEnlistTarget(course, sections, priority);
+        getAutoEnlist().forget(course); // set again: try it again, even if the page refused it before
         return reply(msg.autoEnlistAdded({ course, sections, priority, how, person, mode: store.autoEnlist().mode, unchecked }));
       }
 

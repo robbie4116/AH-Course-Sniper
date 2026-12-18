@@ -1,8 +1,10 @@
 // Drives the Apply Add/Drop page for auto-enlist, in its own tab. Used after
 // enlistment was final-submitted, when the enlistment page can't be changed.
 //
-// Uses the real page and its own scripts (clash check, credit limit), never a
-// hand-made request. Two locks stand between the page and the server:
+// Every change is made through the real page and its own scripts (clash check,
+// credit limit), never a hand-made request. The only requests the bot makes
+// itself are two reads the site's pages also make (enlistment profile, Add/Drop
+// course list), to decide which view to open. Two locks stand between the page and the server:
 //   1. In the page: every save request is held back unless the bot armed it
 //      just before pressing the button (never in a dry run). This also covers
 //      the page's synchronous requests (Proceed sends one).
@@ -25,9 +27,14 @@ import {
   checkAddDropState,
   checkChangeBody,
   creditRoom,
+  missingCourses,
+  NOT_ON_ADD_LIST,
   readEnlisted,
+  readEnlistedFromAddData,
   readPendingAdds,
+  readProfile,
   scheduleRows,
+  viewsFor,
 } from './addDropPlan.js';
 
 export const ADD_DROP_URL = 'https://archershub.dlsu.edu.ph/ApplyAddDrop_V2/Index/7';
@@ -161,11 +168,20 @@ export class AddDropDriver {
   }
 
   /**
-   * Open the page in a new tab and read both views (Add/Drop, Change of Section).
+   * Open the page in a new tab and read what this run needs.
+   *
+   * 1. Two quick data reads, side by side, with no clicking: your enlistment
+   *    profile (which courses are yours) and the Add/Drop course list (adds
+   *    you saved earlier). These are the same reads the site's pages make.
+   *    If every target course is on neither, the run stops here (state.missing).
+   * 2. Open only the view(s) the target courses need, ending on the one the
+   *    bot will act on, so it can act without opening it again:
+   *    a course you're in -> Change of Section; a course you're not -> Add/Drop.
    * The state has the same shape as the enlistment page's (grid, registered,
    * schedules, codeOf), plus what only Add/Drop has.
+   * @param {{ dryRun: boolean, courses?: string[] }} opts  courses: the target courses to look at
    */
-  async load({ dryRun }) {
+  async load({ dryRun, courses = [] }) {
     const page = await this.session.newTab();
     const guard = new AddDropGuard({ dryRun });
     const close = () => page.close().catch(() => {});
@@ -194,42 +210,62 @@ export class AddDropDriver {
         throw new Error('The Add/Drop page did not load its scripts (or the bot lock is missing).');
       }
 
-      const rows = Array.isArray(lists?.AcademicDropDown) ? lists.AcademicDropDown : [];
-      const sessionIds = [...new Set(rows.map((r) => String(r.ACADEMIC_SESSION_ID)))];
+      const rules = Array.isArray(lists?.AcademicDropDown) ? lists.AcademicDropDown : [];
+      const sessionIds = [...new Set(rules.map((r) => String(r.ACADEMIC_SESSION_ID)))];
       if (sessionIds.length !== 1) {
         throw new Error(
           sessionIds.length ? `Add/Drop offers more than one academic session (${sessionIds.join(', ')}).` : 'Add/Drop is not open right now.',
         );
       }
       const sessionId = sessionIds[0];
-      const addRule = rows.find((r) => Number(r.MST_ADD_DROP_CONFIG_TYPE_ID) === TYPE_ADD);
-      const changeRule = rows.find((r) => Number(r.MST_ADD_DROP_CONFIG_TYPE_ID) === TYPE_CHANGE);
+      const addRule = rules.find((r) => Number(r.MST_ADD_DROP_CONFIG_TYPE_ID) === TYPE_ADD);
+      const changeRule = rules.find((r) => Number(r.MST_ADD_DROP_CONFIG_TYPE_ID) === TYPE_CHANGE);
 
-      const add = addRule ? await this.#showAdd(page, sessionId) : null;
-      const change = changeRule ? await this.#showChange(page, sessionId) : null;
+      // 1. Quick reads.
+      const quick = await quickReads(page, sessionId, addRule);
+      const profile = readProfile(quick.profile);
+      const pendingCount = quick.add ? readPendingAdds(quick.add).size : null;
+      // Still not on the Add course list (nor yours): stop here, nothing to open.
+      const missing = missingCourses(courses, profile, quick.add);
+      if (missing) return { via: 'adddrop', dryRun, missing, profile, close, problems: [] };
 
-      const pending = readPendingAdds(add?.data);
-      let enlisted;
+      // 2. Only the views this run needs, the one to act on last.
+      const views = viewsFor(courses.map((c) => String(c).toUpperCase()), profile, pendingCount).filter((v) =>
+        v === 'add' ? addRule : changeRule,
+      );
+      if (!views.length) throw new Error('Add/Drop offers neither adding courses nor changing sections right now.');
+      let add = null;
+      let change = null;
+      for (const v of views) {
+        if (v === 'add') add = await this.#showAdd(page, sessionId);
+        else change = await this.#showChange(page, sessionId);
+      }
+
+      const addData = add?.data ?? quick.add;
+      if (!change && !addData) throw new Error('Could not read your enlisted courses on Add/Drop.');
+      const pending = readPendingAdds(addData);
+      if (!add && pending.size) throw new Error('Adds saved on Add/Drop appeared while reading the page. Try again.');
+      const fromAddData = readEnlistedFromAddData(addData);
+      let enlisted = fromAddData.enlisted;
       let submitted = new Map();
       if (change?.data) ({ enlisted, submitted } = readEnlisted(change.data));
-      else {
-        enlisted = new Map();
-        for (const c of add?.data?.DropRegisteredCourseList ?? []) enlisted.set(String(c.COURSE_CREATION_ID), String(c.SECTION_CREATION_ID));
-      }
       const registered = new Map([...pending, ...enlisted]);
 
-      const changeRows = (change?.table.rows ?? []).map((r) => ({
-        ...r,
-        currentText: change.sections.find((s) => String(s.SECTION_CREATION_ID) === r.currentId && String(s.COURSE_CREATION_ID) === r.courseId)
-          ?.SECTION_NAME,
-      }));
+      const changeRows = change
+        ? change.table.rows.map((r) => ({
+            ...r,
+            currentText: change.sections.find((s) => String(s.SECTION_CREATION_ID) === r.currentId && String(s.COURSE_CREATION_ID) === r.courseId)
+              ?.SECTION_NAME,
+          }))
+        : null;
       const grid = buildGrid({
-        addRows: add?.table.rows ?? [],
+        addRows: add ? add.table.rows : null,
         changeRows,
         enlisted,
         pending,
+        enlistedInfo: fromAddData.info,
         submitted,
-        room: creditRoom(add?.data, pending),
+        room: creditRoom(addData, pending),
         canChange: Boolean(change?.table.canProceed),
         canAdd: Boolean(addRule && Number(addRule.IS_ADD_ACTIVITY) === 1 && add?.table.canSave),
       });
@@ -237,8 +273,13 @@ export class AddDropDriver {
       const schedules = add?.schedule || change?.data?.Schedule?.length ? readSchedules(scheduleRows(add?.schedule, change?.data?.Schedule)) : null;
       const codeOf = (id) => grid.find((r) => r.courseId === id)?.code ?? `course ${id}`;
       return {
-        via: 'adddrop', dryRun, page, guard, sessionId, grid, registered, enlisted, pending, submitted,
+        via: 'adddrop', dryRun, page, guard, sessionId, grid, registered, enlisted, pending, submitted, profile,
         schedules, problems, codeOf, close, oneKindPerSave: true,
+        view: views[views.length - 1],
+        // With the Add course table read, a course missing from the grid really isn't offered.
+        // Without it, a missing course just wasn't looked at this run.
+        covers: add ? () => true : () => false,
+        notListed: NOT_ON_ADD_LIST,
       };
     } catch (err) {
       await close();
@@ -294,7 +335,11 @@ export class AddDropDriver {
 
   async #saveAdds(state, changes) {
     const { page } = state;
-    await this.#showAdd(page, state.sessionId); // fresh view, nothing left over
+    // Act on the view just read; open it only if the run ended on the other one.
+    if (state.view !== 'add') {
+      await this.#showAdd(page, state.sessionId);
+      state.view = 'add';
+    }
     let table = await readAddTable(page);
     if (table.dropChecked.length) return { kind: 'stopped', reason: `The Drop table has ${table.dropChecked.join(', ')} ticked.` };
     const picks = [];
@@ -351,7 +396,10 @@ export class AddDropDriver {
 
   async #saveChanges(state, changes) {
     const { page } = state;
-    await this.#showChange(page, state.sessionId);
+    if (state.view !== 'change') {
+      await this.#showChange(page, state.sessionId);
+      state.view = 'change';
+    }
     let table = await readChangeTable(page);
     const picks = [];
     for (const c of changes) {
@@ -458,6 +506,40 @@ export class AddDropDriver {
 }
 
 const never = () => new Promise(() => {});
+
+/**
+ * Two reads the site's own pages make, sent side by side from the tab with
+ * its cookies: your enlistment profile for the term, and the Add/Drop course
+ * list. Reads only; a failed one comes back as null.
+ */
+async function quickReads(page, sessionId, addRule) {
+  return page.evaluate(
+    async ({ sessionId, ruleId, allocationId }) => {
+      const read = async (url, init) => {
+        try {
+          const res = await fetch(url, { credentials: 'same-origin', ...init });
+          return res.ok ? await res.json() : null;
+        } catch {
+          return null;
+        }
+      };
+      const [profile, add] = await Promise.all([
+        read(`/ProfileEnlistment/GetProfileEnlistmentgridList/?academicid=${encodeURIComponent(sessionId)}`, {
+          headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        }),
+        ruleId
+          ? read('/ApplyAddDrop_V2/GetAllCourseForAddDrop/', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest' },
+              body: new URLSearchParams({ academicSessionId: sessionId, AddDropRuleId: ruleId, AddDropRuleAllocationId: allocationId }).toString(),
+            })
+          : null,
+      ]);
+      return { profile, add };
+    },
+    { sessionId, ruleId: addRule ? String(addRule.ADD_DROP_RULE_ID) : null, allocationId: addRule ? String(addRule.ACD_ADD_DROP_RULE_ALLOCATION_ID) : null },
+  );
+}
 
 async function checkButton(page, selector, label) {
   const locator = page.locator(selector);

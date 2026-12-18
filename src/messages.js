@@ -532,14 +532,24 @@ export function autoEnlistReport({ result, ownerId, mode, person = null }) {
   const live = !result.dryRun;
   const urgent = result.danger || Boolean(result.paused);
   const saved = result.saves.some((s) => s.result === 'done' || s.result === 'done-unclear' || s.result === 'submitted');
-  const color = result.danger ? COLORS.red : urgent ? COLORS.orange : saved || result.satisfied.length ? COLORS.green : COLORS.blurple;
+  // A target the page won't let you enlist in: told once (newBlocked), and pings you.
+  const cantEnlist = Boolean(result.newBlocked);
+  const color = result.danger
+    ? COLORS.red
+    : urgent || (cantEnlist && !saved)
+      ? COLORS.orange
+      : saved || result.satisfied.length
+        ? COLORS.green
+        : COLORS.blurple;
   const title = result.danger
     ? '🚨 Auto-enlist: check your enlistment NOW'
     : result.paused
       ? 'Auto-enlist paused'
       : saved
         ? 'Auto-enlist: enlisted'
-        : live
+        : cantEnlist
+          ? "Auto-enlist: a target can't be enlisted"
+          : live
           ? 'Auto-enlist'
           : 'Auto-enlist dry run';
 
@@ -558,6 +568,15 @@ export function autoEnlistReport({ result, ownerId, mode, person = null }) {
   }
   if (result.satisfied.length) fields.push({ name: 'Already where you want (target removed)', value: result.satisfied.join('\n') });
   if (result.holding?.length) fields.push({ name: 'Holding a lower choice (still trying higher)', value: fitLines(result.holding) });
+  if (result.blocked?.length) {
+    fields.push({
+      name: "Can't be enlisted from this page",
+      value: fitLines([
+        ...result.blocked,
+        "-# Still checked quietly while its section is open, and enlisted as soon as the page allows it. You're told again only if the reason changes.",
+      ]),
+    });
+  }
   if (result.waiting.length) fields.push({ name: 'Waiting', value: fitLines(result.waiting) });
   if (result.problems.length) fields.push({ name: 'Problems', value: fitLines(result.problems) });
   if (result.paused) fields.push({ name: 'Paused', value: `${result.paused}\nNothing more is tried until you run \`/autoenlist resume\`.` });
@@ -566,7 +585,7 @@ export function autoEnlistReport({ result, ownerId, mode, person = null }) {
     ? 'Another auto-enlist run is in progress. Try again in a minute.'
     : `Mode: **${mode}**${live ? '' : ' (nothing is ever sent)'}. ${BUTTONS}`;
   return {
-    content: urgent || saved ? `${user(ownerId)} ${title}` : undefined,
+    content: urgent || saved || cantEnlist ? `${user(ownerId)} ${title}` : undefined,
     embeds: [embed({ color, author: person ?? undefined, title, description, fields })],
   };
 }

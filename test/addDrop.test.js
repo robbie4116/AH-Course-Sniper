@@ -9,9 +9,15 @@ import {
   checkAddDropState,
   checkChangeBody,
   creditRoom,
+  missingCourses,
+  NOT_ON_ADD_LIST,
   readEnlisted,
+  readEnlistedFromAddData,
   readPendingAdds,
+  readProfile,
+  planMissing,
   scheduleRows,
+  viewsFor,
 } from '../src/enlist/addDropPlan.js';
 import { AddDropGuard } from '../src/enlist/addDropDriver.js';
 import { PickDriver } from '../src/enlist/pickDriver.js';
@@ -209,9 +215,11 @@ test('plan: a saved add counts as held; a higher choice for it waits with the re
 
 test('plan: a course the page will not let you add, or over the credit limit, waits', () => {
   const locked = planSave([target('t1', 'CSC700M', ['G01'])], addDropState({ addRows: { CSC700M: { disabled: true } } }));
-  assert.match(locked.waiting[0].reason, /does not let you add/);
+  assert.match(locked.waiting[0].reason, /doesn't let you add/);
+  assert.equal(locked.waiting[0].blocked, true);
   const credits = planSave([target('t1', 'CSC700M', ['G01'])], addDropState({ room: 2 }));
   assert.match(credits.waiting[0].reason, /credit limit/);
+  assert.equal(credits.waiting[0].blocked, true);
 });
 
 test('plan: a submitted section change, or no Proceed button, holds every change', () => {
@@ -542,4 +550,201 @@ test('run: dry run on Add/Drop changes nothing', async () => {
 test('seat lines are only for adds', () => {
   const after = { enlisted: new Map(), grid: [] };
   assert.deepEqual(seatLines([{ kind: 'change', course: 'GERIZAL', courseId: '524', toId: '703', toName: 'Y01' }], after), []);
+});
+
+// ---------- Opening only the view a run needs ----------
+
+test('views: a course you are in opens only Change of Section; one you are not opens only Add/Drop', () => {
+  const profile = new Set(['GERIZAL', 'THS-ST3']);
+  assert.deepEqual(viewsFor(['GERIZAL'], profile, 0), ['change']);
+  assert.deepEqual(viewsFor(['CSC700M'], profile, 0), ['add']);
+});
+
+test('views: saved adds mean a section change also reads Add/Drop first (their schedules)', () => {
+  assert.deepEqual(viewsFor(['GERIZAL'], new Set(['GERIZAL']), 1), ['add', 'change']);
+});
+
+test('views: both kinds, or anything unknown, opens both', () => {
+  const profile = new Set(['GERIZAL']);
+  assert.deepEqual(viewsFor(['GERIZAL', 'CSC700M'], profile, 0), ['change', 'add']);
+  assert.deepEqual(viewsFor(['GERIZAL'], null, 0), ['add', 'change']);
+  assert.deepEqual(viewsFor(['GERIZAL'], profile, null), ['add', 'change']);
+  assert.deepEqual(viewsFor([], profile, 0), ['add', 'change']);
+});
+
+test('reads the enlistment profile and the enlisted list from Add/Drop data', () => {
+  assert.deepEqual([...readProfile({ ProfileEnlistmentCourseList: [{ COURSE_CODE: 'GERIZAL' }, { COURSE_CODE: ' ths-st3 ' }] })], ['GERIZAL', 'THS-ST3']);
+  assert.equal(readProfile({}), null);
+  const { enlisted, info } = readEnlistedFromAddData({
+    GetEnlistedSubject: [{ COURSE_CREATION_ID: 524, SECTION_NAME: 'Y02' }],
+    DropRegisteredCourseList: [{ COURSE_CREATION_ID: 524, COURSE_CODE: 'GERIZAL', SECTION_CREATION_ID: 766 }],
+  });
+  assert.deepEqual([...enlisted], [['524', '766']]);
+  assert.deepEqual(info.get('524'), { code: 'GERIZAL', section: 'Y02' });
+});
+
+test('plan: with only Add/Drop read, enlisted courses are stand-ins and stay untouched', () => {
+  const enlisted = new Map([['524', '766']]);
+  const grid = buildGrid({
+    addRows: [{ code: 'CSC700M', courseId: '8625', chkId: 'c', selId: 's', checked: false, disabled: false, selected: '0', options: [{ id: '65', text: 'G01 {Avail. Slots: 8}' }], credits: 3, excluded: 0 }],
+    changeRows: null,
+    enlisted,
+    pending: new Map(),
+    enlistedInfo: new Map([['524', { code: 'GERIZAL', section: 'Y02' }]]),
+  });
+  const state = { grid, registered: new Map(enlisted), schedules: new Map(), oneKindPerSave: true, covers: () => true, notListed: NOT_ON_ADD_LIST };
+  const p = planSave([target('t1', 'CSC700M', ['G01']), target('t2', 'GERIZAL', ['Y01'])], state);
+  assert.deepEqual(p.problems, []);
+  assert.deepEqual(p.changes.map((c) => c.course), ['CSC700M']);
+  assert.equal(p.waiting.find((w) => w.target.course === 'GERIZAL').reason, 'not checked this run');
+  // Already in Y02 (the stand-in knows the section name): a Y02 target is satisfied.
+  assert.equal(planSave([target('t3', 'GERIZAL', ['Y02'])], state).satisfied.length, 1);
+});
+
+test('plan: a course not on the Add course list is blocked, with the Add/Drop wording', () => {
+  const state = { ...addDropState(), covers: () => true, notListed: NOT_ON_ADD_LIST };
+  const p = planSave([target('t1', 'MATH101', ['S11'])], state);
+  assert.equal(p.waiting[0].blocked, true);
+  assert.match(p.waiting[0].reason, /isn't on your Add\/Drop page's Add course list/);
+});
+
+test('plan: with only Change of Section read, a course it did not look at is not blocked', () => {
+  const state = { ...addDropState(), covers: () => false };
+  const p = planSave([target('t1', 'MATH101', ['S11'])], state);
+  assert.equal(p.waiting[0].blocked, undefined);
+  assert.equal(p.waiting[0].reason, 'not checked this run');
+});
+
+test('seat: listed on the enlistment profile counts as held', () => {
+  const add = { kind: 'add', course: 'CSC700M', courseId: '8625', toId: '65', toName: 'G01', slots: 8 };
+  const lines = seatLines([add], { enlisted: new Map(), profile: new Set(['CSC700M']), grid: [] });
+  assert.match(lines[0], /seat held\. It shows as enlisted on your enlistment profile/);
+  const both = seatLines([add], { enlisted: new Map([['8625', '65']]), profile: new Set(['CSC700M']), grid: [] });
+  assert.match(both[0], /on Add\/Drop and on your enlistment profile/);
+});
+
+// ---------- Telling the owner once about a target that can't be enlisted ----------
+
+function blockedSetup({ quick = false } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ahbot-bl-'));
+  const store = new Store(path.join(dir, 'state.json'));
+  store.setAutoEnlistMode('live');
+  store.setAutoEnlistTarget('MATH101', ['S11']);
+  const site = { listed: false, enlisted: false };
+  const loads = [];
+  const driver = {
+    async load(opts) {
+      loads.push(opts);
+      const base = { via: 'adddrop', problems: [], codeOf: (id) => (id === '9001' ? 'MATH101' : id), close: async () => {} };
+      // Like the real driver: still missing -> stop at the quick reads.
+      if (quick && !site.listed && !site.enlisted) return { ...base, missing: new Set(opts.courses) };
+      const s = addDropState({
+        pending: site.enlisted ? new Map([['9001', '91']]) : new Map(),
+        addRows: site.listed
+          ? {
+              DATAPRE: {
+                code: 'MATH101', courseId: '9001', options: [{ id: '91', text: 'S11 {Avail. Slots: 5}' }],
+                ...(site.enlisted ? { checked: true, disabled: true, selected: '91' } : {}),
+              },
+            }
+          : {},
+      });
+      const pending = site.enlisted ? new Map([['9001', '91']]) : new Map();
+      return { ...s, ...base, pending, enlisted: new Map([['524', '766']]), covers: () => true, notListed: NOT_ON_ADD_LIST };
+    },
+    async save(state, changes) {
+      site.enlisted = true;
+      return { kind: 'sent', code: '1', check: { ok: true }, button: 'Save', meaning: 'saved', changes };
+    },
+  };
+  const reports = [];
+  const ae = new AutoEnlister({ store, driver, runOnTab: (fn) => fn(), report: async (r) => reports.push(r), rerunGapMs: 0 });
+  const open = new Map([['MATH101', [{ course: 'MATH101', section: 'S11', capacity: 40, enrolled: 10, remark: '' }]]]);
+  return { store, ae, reports, loads, open, site };
+}
+
+test('blocked: told once, then still checked quietly every round', async () => {
+  const { ae, reports, loads, open } = blockedSetup();
+  await ae.afterRound(open);
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].newBlocked, true);
+  assert.match(reports[0].blocked[0], /^MATH101 \(S11\): isn't on your Add\/Drop page's Add course list/);
+  assert.deepEqual(reports[0].waiting, []); // not listed twice
+  assert.deepEqual(loads[0].courses, ['MATH101']);
+  await ae.afterRound(open);
+  await ae.afterRound(open);
+  assert.equal(loads.length, 3); // still checked
+  assert.equal(reports.length, 1); // but told only once
+});
+
+test('blocked: when the course shows up later, the next run enlists it and reports that', async () => {
+  const { store, ae, reports, open, site } = blockedSetup();
+  await ae.afterRound(open);
+  site.listed = true;
+  await ae.afterRound(open);
+  assert.equal(reports.length, 2);
+  assert.equal(reports[1].saves[0].result, 'done');
+  assert.deepEqual(reports[1].saves[0].changes, ['MATH101: add S11']);
+  assert.equal(store.autoEnlist().targets.length, 0);
+});
+
+test('blocked: on Add/Drop a still-missing course stops at the quick reads', async () => {
+  const { ae, reports, loads, open, site } = blockedSetup({ quick: true });
+  await ae.afterRound(open);
+  assert.equal(reports.length, 1);
+  assert.match(reports[0].blocked[0], /Add course list/);
+  await ae.afterRound(open);
+  assert.equal(reports.length, 1);
+  site.listed = true;
+  await ae.afterRound(open);
+  assert.equal(reports[1].saves[0].result, 'done');
+  assert.equal(loads.length, 4); // 3 runs + the check after the save
+});
+
+test('blocked: told again when the reason changes', async () => {
+  const { ae, reports, open, site } = blockedSetup();
+  await ae.afterRound(open);
+  site.listed = true;
+  // Listed now, but the page won't let you tick it: a different reason.
+  const load = ae.driver.load;
+  ae.driver.load = async (opts) => {
+    const s = await load(opts);
+    s.grid = s.grid.map((r) => (r.code === 'MATH101' ? { ...r, locked: "the Add/Drop page doesn't let you add it (pre-requisite, mandatory or withdrawn)", blocked: true } : r));
+    return s;
+  };
+  await ae.afterRound(open);
+  assert.equal(reports.length, 2);
+  assert.match(reports[1].blocked[0], /doesn't let you add it/);
+});
+
+test('blocked: setting the target again tells again', async () => {
+  const { ae, reports, loads, open } = blockedSetup();
+  await ae.afterRound(open);
+  ae.forget('MATH101');
+  await ae.afterRound(open);
+  assert.equal(loads.length, 2);
+  assert.equal(reports.length, 2);
+});
+
+test('blocked: a test run always shows it, but only pings the first time', async () => {
+  const { ae } = blockedSetup();
+  const first = await ae.run({ dryRun: true });
+  const second = await ae.run({ dryRun: true });
+  assert.equal(first.newBlocked, true);
+  assert.equal(second.newBlocked, false);
+  assert.equal(second.blocked.length, 1);
+});
+
+test('quick stop: only when every looked-at course is on neither list', () => {
+  const profile = new Set(['GERIZAL']);
+  const addData = { AddOfferCourseList: [{ COURSE_CODE: 'HCI2000' }] };
+  assert.deepEqual([...missingCourses(['MATH101'], profile, addData)], ['MATH101']);
+  assert.equal(missingCourses(['MATH101', 'HCI2000'], profile, addData), null);
+  assert.equal(missingCourses(['GERIZAL'], profile, addData), null);
+  assert.equal(missingCourses(['MATH101'], null, addData), null);
+  assert.equal(missingCourses(['MATH101'], profile, null), null);
+  const plan = planMissing([target('t1', 'MATH101', ['S11']), target('t2', 'GERIZAL', ['Y01'])], new Set(['MATH101']));
+  assert.equal(plan.waiting[0].blocked, true);
+  assert.equal(plan.waiting[1].reason, 'not checked this run');
+  assert.equal(plan.changes.length, 0);
 });

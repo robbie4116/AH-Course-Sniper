@@ -144,6 +144,11 @@ Archers Hub login, and nobody else's `/watch` can trigger it.
   - **A course you're not enlisted in** goes through *Add/Drop → Add course*:
     the bot ticks it, picks the section and the reason, and presses **Save**.
     Never Final Submit.
+  - **Only the view it needs is opened.** First two quick reads, side by
+    side: your enlistment profile (which courses are yours) and the Add/Drop
+    course list. Then it opens only Change of Section or only Add/Drop, and
+    acts on that same view. Saved adds also open Add/Drop for a section change,
+    so the clash check covers them.
   - **Drops are never sent.** Drop courses by hand.
   - After an add, the report says whether the seat looks held. If the course
     shows as enlisted, the seat is held. If it's only saved, it may be a draft
@@ -154,6 +159,15 @@ Archers Hub login, and nobody else's `/watch` can trigger it.
 - It starts in **dry run** mode: everything happens except sending the save.
   Switch with `/autoenlist mode live`. `/autoenlist test` does a dry run now.
   `npm run autoenlist-dry -- GERIZAL S11 S13` does one from the terminal.
+
+If a target course isn't on the page at all (not on step 2 of the enlistment
+page, or not on Add/Drop's Add course list), or the page won't let you add it
+(pre-requisite, credit limit), the bot pings you once with the reason. It
+keeps checking quietly at the normal pace while the section is open, and
+enlists you as soon as the page allows it. You're pinged again only if the
+reason changes, or after you set the target again with `/autoenlist add`. On
+Add/Drop a course that is still missing costs only the quick data read (1–2
+seconds); no view is opened. `/autoenlist test` always shows it.
 
 What keeps your other classes safe:
 - Before anything, the page must match what the server says you're enlisted in.

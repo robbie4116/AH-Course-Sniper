@@ -172,7 +172,8 @@ test('adding a course that is not enlisted yet', () => {
 
 test('a course not on the page waits with a reason', () => {
   const plan = planSave([target('GEWORLD', ['S11'])], world());
-  assert.match(plan.waiting[0].reason, /not in your step 2/);
+  assert.match(plan.waiting[0].reason, /isn't on your enlistment page's step 2 course list/);
+  assert.equal(plan.waiting[0].blocked, true); // told to the owner once
 });
 
 test('the page not matching the saved enlistment stops everything', () => {

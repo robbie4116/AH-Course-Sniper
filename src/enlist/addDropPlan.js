@@ -66,60 +66,152 @@ export function creditRoom(addData, pending) {
   return max - used;
 }
 
+/** Why a target course is not on the Add/Drop page at all. */
+export const NOT_ON_ADD_LIST = "isn't on your Add/Drop page's Add course list, so you may not be allowed to add it";
+
 /**
  * The page's two tables -> one grid that planSave() understands.
  *
+ * Only the view the bot will act on needs to be opened. A view that wasn't
+ * opened this run is passed as null:
+ *   changeRows null: enlisted courses become stand-in rows from `enlistedInfo`
+ *                    (locked: not checked this run).
+ *   addRows null:    no Add course rows; only allowed when nothing is saved as an add.
+ *
  * @param {object} p
- * @param {object[]} p.addRows     Add course table rows as read from the page
+ * @param {object[]|null} p.addRows     Add course table rows as read from the page
  *   { code, courseId, chkId, selId, checked, disabled, selected, options: [{id, text}], credits, excluded }
- * @param {object[]} p.changeRows  Change of Section rows as read from the page
- *   { code, courseId, currentId, currentName, selId, selected, options: [{id, text}] }
+ * @param {object[]|null} p.changeRows  Change of Section rows as read from the page
+ *   { code, courseId, currentId, currentName, currentText?, selId, selected, options: [{id, text}] }
  * @param {Map<string,string>} p.enlisted
  * @param {Map<string,string>} p.pending
+ * @param {Map<string,{code: string, section: string}>} [p.enlistedInfo]  for stand-in rows
  * @param {Map<string,string>} [p.submitted]
  * @param {number|null} [p.room]   credits that may still be added
  * @param {boolean} [p.canChange]  the Proceed button is there
  * @param {boolean} [p.canAdd]     the Add course table and Save button are there
  */
-export function buildGrid({ addRows, changeRows, enlisted, pending, submitted = new Map(), room = null, canChange = true, canAdd = true }) {
+export function buildGrid({
+  addRows, changeRows, enlisted, pending, enlistedInfo = new Map(), submitted = new Map(), room = null, canChange = true, canAdd = true,
+}) {
   const parse = (options) => options.map((o) => ({ id: String(o.id), ...parseOption(o.text) }));
   const grid = [];
-  for (const r of changeRows) {
-    // The dropdown leaves out the current section; add it back so the plan can see it.
-    const options = parse(r.options);
-    if (!options.some((o) => o.id === String(r.currentId))) options.push({ id: String(r.currentId), name: String(r.currentName).toUpperCase(), slots: 0 });
-    let locked = null;
-    if (submitted.size) locked = 'Change of Section already has a submitted change, and the site takes no new one until it is processed';
-    else if (!canChange) locked = 'the Change of Section page has no Proceed button right now';
-    grid.push({
-      kind: 'change', table: 'change', code: r.code, courseId: String(r.courseId), selId: r.selId,
-      checked: true, selected: String(r.currentId), options, locked,
-    });
+  if (changeRows) {
+    for (const r of changeRows) {
+      // The dropdown leaves out the current section; add it back so the plan can see it.
+      const options = parse(r.options);
+      if (!options.some((o) => o.id === String(r.currentId))) {
+        const current = r.currentText ? parseOption(r.currentText) : { name: String(r.currentName).toUpperCase(), slots: null };
+        options.push({ id: String(r.currentId), ...current });
+      }
+      let locked = null;
+      if (submitted.size) locked = 'Change of Section already has a submitted change, and the site takes no new one until it is processed';
+      else if (!canChange) locked = 'the Change of Section page has no Proceed button right now';
+      grid.push({
+        kind: 'change', table: 'change', code: r.code, courseId: String(r.courseId), selId: r.selId,
+        checked: true, selected: String(r.currentId), options, locked,
+      });
+    }
+  } else {
+    for (const [courseId, sectionId] of enlisted) {
+      const info = enlistedInfo.get(courseId);
+      grid.push({
+        kind: 'change', table: 'change', code: info?.code ?? `course ${courseId}`, courseId, checked: true, selected: sectionId,
+        options: [{ id: sectionId, name: String(info?.section ?? '').toUpperCase(), slots: null }],
+        locked: 'not checked this run',
+      });
+    }
   }
-  for (const r of addRows) {
+  for (const r of addRows ?? []) {
     if (enlisted.has(String(r.courseId))) continue; // shown as enlisted: changed through Change of Section
     let locked = null;
+    let blocked = false;
     if (pending.has(String(r.courseId))) locked = 'saved as an add on Add/Drop; it can be moved once it shows as enlisted';
-    else if (!canAdd) locked = 'adding courses is not available on Add/Drop right now';
-    else if (r.disabled) locked = 'the Add/Drop page does not let you add it (pre-requisite, mandatory or withdrawn)';
-    else if (room !== null && Number(r.excluded) === 0 && Number(r.credits) > room) locked = `adding it would go over the credit limit (${room} credits left)`;
+    else if (!canAdd) [locked, blocked] = ['adding courses is not available on Add/Drop right now', true];
+    else if (r.disabled) [locked, blocked] = ["the Add/Drop page doesn't let you add it (pre-requisite, mandatory or withdrawn)", true];
+    else if (room !== null && Number(r.excluded) === 0 && Number(r.credits) > room) {
+      [locked, blocked] = [`adding it would go over your credit limit (${room} credits left)`, true];
+    }
     grid.push({
       kind: 'add', table: 'add', code: r.code, courseId: String(r.courseId), chkId: r.chkId, selId: r.selId,
-      checked: Boolean(r.checked), selected: String(r.selected ?? '0'), options: parse(r.options), locked,
+      checked: Boolean(r.checked), selected: String(r.selected ?? '0'), options: parse(r.options), locked, blocked,
     });
   }
   return grid;
 }
 
 /** Extra checks before planning on Add/Drop. Returns problems ([] = fine). */
-export function checkAddDropState({ enlisted, pending, dropChecked }) {
+export function checkAddDropState({ enlisted, pending, dropChecked = [] }) {
   const problems = [];
-  if (enlisted.size === 0) problems.push('The Change of Section page lists no enlisted courses. Refusing to touch anything.');
+  if (enlisted.size === 0) problems.push('Add/Drop lists no enlisted courses. Refusing to touch anything.');
   if (dropChecked.length) problems.push(`The Drop course table has ${dropChecked.join(', ')} ticked. Refusing to touch anything.`);
   for (const [id, s] of pending) {
     if (enlisted.has(id) && enlisted.get(id) !== s) problems.push(`Course ${id} is enlisted in section ${enlisted.get(id)} but saved as an add in ${s}.`);
   }
   return problems;
+}
+
+/**
+ * Which views to open this run, so the last one opened is the one acted on.
+ * Courses on your enlistment profile are section changes; others are adds.
+ * Saved adds are part of your schedule, so a section change then also opens
+ * Add/Drop first (its schedules cover them).
+ * @param {string[]} courses         target courses to look at
+ * @param {Set<string>|null} profile codes on your enlistment profile (null: unknown)
+ * @param {number|null} pendingCount adds saved on Add/Drop (null: unknown)
+ * @returns {Array<'add'|'change'>}
+ */
+export function viewsFor(courses, profile, pendingCount) {
+  if (!profile || !courses.length || pendingCount === null) return ['add', 'change'];
+  const change = courses.some((c) => profile.has(c));
+  const add = courses.some((c) => !profile.has(c));
+  if (add && change) return ['change', 'add'];
+  if (add) return ['add'];
+  return pendingCount > 0 ? ['add', 'change'] : ['change'];
+}
+
+/**
+ * Target courses the quick reads show are on neither your enlistment profile
+ * nor the Add course list. When that is every course this run looks at, the
+ * run stops there (no view opened). Null when it can't be told.
+ * @returns {Set<string>|null}
+ */
+export function missingCourses(courses, profile, addData) {
+  const list = addData?.AddOfferCourseList;
+  if (!profile || !Array.isArray(list) || !courses.length) return null;
+  const offered = new Set(list.map((c) => String(c.COURSE_CODE ?? '').trim().toUpperCase()));
+  const missing = new Set(courses.map((c) => String(c).toUpperCase()).filter((c) => !profile.has(c) && !offered.has(c)));
+  return missing.size === courses.length ? missing : null;
+}
+
+/** The plan for a run that stopped at the quick reads: every looked-at course is missing. */
+export function planMissing(targets, missing) {
+  return {
+    problems: [], satisfied: [], trimmed: [], changes: [], expected: null,
+    waiting: targets.map((target) =>
+      missing.has(target.course) ? { target, reason: NOT_ON_ADD_LIST, blocked: true } : { target, reason: 'not checked this run' },
+    ),
+  };
+}
+
+/** GetProfileEnlistmentgridList -> Set of course codes enlisted this term, or null. */
+export function readProfile(data) {
+  const list = data?.ProfileEnlistmentCourseList;
+  if (!Array.isArray(list)) return null;
+  return new Set(list.map((c) => String(c.COURSE_CODE ?? '').trim().toUpperCase()).filter(Boolean));
+}
+
+/** GetAllCourseForAddDrop -> enlisted courses: Map courseId -> sectionId, and Map courseId -> { code, section }. */
+export function readEnlistedFromAddData(addData) {
+  const names = new Map((addData?.GetEnlistedSubject ?? []).map((c) => [String(c.COURSE_CREATION_ID), String(c.SECTION_NAME ?? '')]));
+  const enlisted = new Map();
+  const info = new Map();
+  for (const c of addData?.DropRegisteredCourseList ?? []) {
+    const id = String(c.COURSE_CREATION_ID);
+    enlisted.set(id, String(c.SECTION_CREATION_ID));
+    info.set(id, { code: String(c.COURSE_CODE ?? '').trim().toUpperCase(), section: names.get(id) ?? '' });
+  }
+  return { enlisted, info };
 }
 
 // The page builds some ids by splitting "524, 7, 766" without trimming, so " 766" is normal.
