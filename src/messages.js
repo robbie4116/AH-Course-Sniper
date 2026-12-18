@@ -513,8 +513,12 @@ export const privateText = {
 
 // ---------- Auto-enlist (owner only) ----------
 
+const BUTTONS =
+  'Only **Save & Next** (enlistment page) or, after Final Submit, **Save** / **Proceed** (Add/Drop page) are used. Never Final Submit, never a drop.';
+
 const RESULT_LINE = {
   done: '✅ Saved and checked: the enlistment now matches the plan.',
+  submitted: '📨 Sent. The site lists the section change as submitted but not done yet (waiting for approval).',
   'done-unclear': '⚠️ Saved and it matches the plan, but the bot lost track part-way. Check it anyway.',
   'dry-ok': '🧪 Dry run passed: the request matched the plan exactly and was stopped before sending.',
   'dry-problem': '🧪 Dry run found a problem (nothing was sent).',
@@ -527,7 +531,7 @@ const RESULT_LINE = {
 export function autoEnlistReport({ result, ownerId, mode, person = null }) {
   const live = !result.dryRun;
   const urgent = result.danger || Boolean(result.paused);
-  const saved = result.saves.some((s) => s.result === 'done' || s.result === 'done-unclear');
+  const saved = result.saves.some((s) => s.result === 'done' || s.result === 'done-unclear' || s.result === 'submitted');
   const color = result.danger ? COLORS.red : urgent ? COLORS.orange : saved || result.satisfied.length ? COLORS.green : COLORS.blurple;
   const title = result.danger
     ? '🚨 Auto-enlist: check your enlistment NOW'
@@ -544,7 +548,12 @@ export function autoEnlistReport({ result, ownerId, mode, person = null }) {
   for (const [i, s] of result.saves.entries()) {
     fields.push({
       name: `${result.saves.length > 1 ? `Save ${i + 1}: ` : ''}${s.changes.join(' + ')}`,
-      value: [RESULT_LINE[s.result] ?? s.result, `-# ${s.outcome}`, ...(s.diff.length ? ['Changes on the site:', ...s.diff.map((d) => `• ${d}`)] : [])].join('\n'),
+      value: [
+        RESULT_LINE[s.result] ?? s.result,
+        ...(s.seat ?? []).map((line) => `🎟️ ${line}`),
+        `-# ${s.via === 'adddrop' ? 'Add/Drop page · ' : ''}${s.outcome}`,
+        ...(s.diff.length ? ['Changes on the site:', ...s.diff.map((d) => `• ${d}`)] : []),
+      ].join('\n'),
     });
   }
   if (result.satisfied.length) fields.push({ name: 'Already where you want (target removed)', value: result.satisfied.join('\n') });
@@ -555,7 +564,7 @@ export function autoEnlistReport({ result, ownerId, mode, person = null }) {
 
   const description = result.busy
     ? 'Another auto-enlist run is in progress. Try again in a minute.'
-    : `Mode: **${mode}**${live ? '' : ' (nothing is ever sent)'}. Only **Save & Next** is used, never Final Submit.`;
+    : `Mode: **${mode}**${live ? '' : ' (nothing is ever sent)'}. ${BUTTONS}`;
   return {
     content: urgent || saved ? `${user(ownerId)} ${title}` : undefined,
     embeds: [embed({ color, author: person ?? undefined, title, description, fields })],
@@ -601,7 +610,7 @@ export function autoEnlistAdded({ course, sections, priority = 'best', how, pers
         color: COLORS.blurple,
         author: person,
         title: `${how === 'updated' ? 'Updated' : 'New'} auto-enlist target: ${course}`,
-        description: 'When one of these opens, the bot enlists you with **Save & Next**. Never Final Submit.',
+        description: `When one of these opens, the bot enlists you. ${BUTTONS}`,
         fields,
         footer:
           sections.length < 2
@@ -638,7 +647,7 @@ export function autoEnlistMode({ mode, person }) {
         author: person,
         title: live ? 'Auto-enlist is LIVE' : 'Auto-enlist is in dry run',
         description: live
-          ? 'When a target opens, the bot presses **Save & Next** for real. Never Final Submit.\nAnything unexpected stops the save and pauses auto-enlist.'
+          ? `When a target opens, the bot saves for real. ${BUTTONS}\nAnything unexpected stops the save and pauses auto-enlist.`
           : 'The bot does everything except send the save, and reports what it would have done.',
         footer: `${FOOTER} · Switch with /autoenlist mode`,
       }),
@@ -671,7 +680,7 @@ export function autoEnlistTesting({ person, targets }) {
         author: person,
         title: 'Auto-enlist dry run…',
         description: targets.length
-          ? `Checking ${targets.map((t) => `**${t.course}**`).join(', ')} on the enlistment page. Nothing is sent. This takes up to a minute or two.`
+          ? `Checking ${targets.map((t) => `**${t.course}**`).join(', ')} on the enlistment or Add/Drop page. Nothing is sent. This takes up to a minute or two.`
           : 'There are no targets to check. Add one with `/autoenlist add`.',
       }),
     ],

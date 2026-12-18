@@ -1,4 +1,5 @@
-// Dry run of auto-enlist from the terminal, against the live enlistment page.
+// Dry run of auto-enlist from the terminal, against the live enlistment page
+// (or the Apply Add/Drop page once enlistment was final-submitted).
 // Nothing is ever sent: the save request is checked by the guard and blocked,
 // and every other write request from the tab is blocked too.
 //
@@ -14,6 +15,8 @@ import path from 'node:path';
 import { browserConfig, ROOT } from '../src/config.js';
 import { BrowserSession } from '../src/browser.js';
 import { EnlistmentDriver } from '../src/enlist/driver.js';
+import { AddDropDriver } from '../src/enlist/addDropDriver.js';
+import { PickDriver } from '../src/enlist/pickDriver.js';
 import { AutoEnlister } from '../src/enlist/autoEnlist.js';
 import { Store } from '../src/store.js';
 
@@ -32,7 +35,7 @@ if (course) {
 }
 
 const session = new BrowserSession({ ...browserConfig(), hideWindow: false });
-const driver = new EnlistmentDriver(session);
+const driver = new PickDriver(new EnlistmentDriver(session), new AddDropDriver(session));
 const ae = new AutoEnlister({ store, driver, runOnTab: (fn) => fn(), report: async () => {} });
 
 console.log('Targets:', store.autoEnlist().targets.map((t) => `${t.course} ${t.sections.join('/')}`).join(', ') || '(none)');
@@ -43,6 +46,8 @@ driver.save = async (...args) => {
   lastBody = o.body ?? null;
   return o;
 };
+// Like the bot: decide the page before the run (the bot does this in quiet time).
+await driver.refresh().catch((err) => console.log("Could not check the enlistment page first:", err.message));
 const result = await ae.run({ dryRun: true });
 if (lastBody && process.env.SHOW_BODY) console.log("Blocked request body:", lastBody);
 console.log(JSON.stringify(result, null, 2));

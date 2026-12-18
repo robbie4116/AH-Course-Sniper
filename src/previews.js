@@ -126,6 +126,53 @@ function autoEnlistPreviews({ person, who }) {
       { ...base, dryRun: false, trigger: ['GERIZAL S13'], saves: [{ ...step('done', 'saved request sent; the site answered 1 (saved)', ['GERIZAL: section 12 -> 13']), changes: ['GERIZAL S12 → S13'] }], holding: ['GERIZAL: holding S13, still trying for S11'] },
       'live',
     ),
+    report(
+      'Auto-enlist: added on Add/Drop, seat held (pings you)',
+      {
+        ...base,
+        dryRun: false,
+        trigger: ['CSC700M G01'],
+        saves: [
+          {
+            via: 'adddrop',
+            changes: ['CSC700M: add G01'],
+            outcome: 'Save request sent; the site answered 1 (saved)',
+            diff: ['CSC700M: added (section 65)'],
+            seat: ['CSC700M G01: seat held. It shows as enlisted (open slots 8 → 7).'],
+            result: 'done',
+          },
+        ],
+      },
+      'live',
+    ),
+    report(
+      'Auto-enlist: added on Add/Drop, maybe a draft (pings you)',
+      {
+        ...base,
+        dryRun: false,
+        trigger: ['CSC700M G01'],
+        saves: [
+          {
+            via: 'adddrop',
+            changes: ['CSC700M: add G01'],
+            outcome: 'Save request sent; the site answered 1 (saved)',
+            diff: ['CSC700M: added (section 65)'],
+            seat: ['CSC700M G01: saved, but not shown as enlisted yet. It may only count after Final Submit; do that by hand if you want it locked in (open slots 8 → 8).'],
+            result: 'done',
+          },
+        ],
+      },
+      'live',
+    ),
+    report(
+      'Auto-enlist: section changed on Add/Drop (pings you)',
+      {
+        ...base,
+        dryRun: false,
+        saves: [{ via: 'adddrop', changes: ['GERIZAL Y02 → Y01'], outcome: 'Proceed request sent; the site answered 1 (saved)', diff: ['GERIZAL: section 766 -> 703'], result: 'done' }],
+      },
+      'live',
+    ),
     report('Auto-enlist: section filled first', { ...base, dryRun: false, saves: [step('full', 'stopped before saving: GERIZAL S11 filled up before saving.')], waiting: ['LCLSTRI (Y03): none of its sections has a slot'] }, 'live'),
     report('Auto-enlist: already in first choice', { ...base, dryRun: false, satisfied: ['GERIZAL S11'] }, 'live'),
     report(

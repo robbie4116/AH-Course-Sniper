@@ -21,6 +21,14 @@ const READ_ONLY_PREFIX = /^\/(common|menu|cache|globalnotification)\//i;
 const LOAD_TIMEOUT_MS = 60_000;
 const OUTCOME_TIMEOUT_MS = 45_000;
 
+/** The enlistment page can't be changed any more (Final Submit done): use Add/Drop. */
+export class EnlistmentClosed extends Error {}
+
+/** After Final Submit the page's settings have no enlistment rule (and it has no step 2). */
+export function hasNoEnlistmentRule(lists) {
+  return Array.isArray(lists?.EnlistmentRuleConfiguration) && lists.EnlistmentRuleConfiguration.length === 0;
+}
+
 /** Decides about every request from the enlistment tab. */
 export class SaveGuard {
   constructor({ dryRun }) {
@@ -106,12 +114,20 @@ export class EnlistmentDriver {
       await page.route('**/*', (route) => guard.handle(route));
       page.on('dialog', (d) => d.dismiss().catch(() => {}));
 
+      const dropDown = page
+        .waitForResponse((r) => r.url().includes('/Enlistment_V2/GetAllDropDown'), { timeout: LOAD_TIMEOUT_MS })
+        .catch(() => null);
       await page.goto(this.url, { waitUntil: 'domcontentloaded', timeout: LOAD_TIMEOUT_MS });
       await page.waitForLoadState('networkidle', { timeout: 20_000 }).catch(() => {});
       if (!new URL(page.url()).pathname.toLowerCase().startsWith('/enlistment_v2/')) {
         throw new SessionExpired(`enlistment page went to ${page.url()}`);
       }
       if (await page.locator('input[type="password"]').count()) throw new SessionExpired('enlistment page showed the login form');
+      // After Final Submit the page gets no enlistment rule and has no step 2.
+      const lists = await (await dropDown)?.json().catch(() => null);
+      if (hasNoEnlistmentRule(lists)) {
+        throw new EnlistmentClosed('The enlistment page has no enlistment rule (final-submitted or closed).');
+      }
 
       const coursesResponse = page.waitForResponse((r) => r.url().includes('/Enlistment_V2/GetAllCourseSectionData'), {
         timeout: LOAD_TIMEOUT_MS,
@@ -139,10 +155,42 @@ export class EnlistmentDriver {
       const registered = readRegistered(courseData);
       const schedules = scheduleData ? readSchedules(scheduleData) : null;
       const codeOf = (id) => grid.find((r) => r.courseId === id)?.code ?? `course ${id}`;
-      return { page, guard, grid, registered, schedules, codeOf, close };
+      return { via: 'enlistment', dryRun, page, guard, grid, registered, schedules, codeOf, close };
     } catch (err) {
       await close();
       throw err;
+    }
+  }
+
+  /**
+   * Light check, for quiet times: is the enlistment page closed (final-submitted)?
+   * Opens the page with every write blocked, reads its settings, and closes it.
+   * Does not open step 2.
+   * @returns {Promise<boolean>}
+   */
+  async isClosed() {
+    const page = await this.session.newTab();
+    const guard = new SaveGuard({ dryRun: true });
+    try {
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send('Network.enable');
+      await cdp.send('Network.setBypassServiceWorker', { bypass: true });
+      await page.route('**/*', (route) => guard.handle(route));
+      page.on('dialog', (d) => d.dismiss().catch(() => {}));
+
+      const dropDown = page
+        .waitForResponse((r) => r.url().includes('/Enlistment_V2/GetAllDropDown'), { timeout: LOAD_TIMEOUT_MS })
+        .catch(() => null);
+      await page.goto(this.url, { waitUntil: 'domcontentloaded', timeout: LOAD_TIMEOUT_MS });
+      if (!new URL(page.url()).pathname.toLowerCase().startsWith('/enlistment_v2/')) {
+        throw new SessionExpired(`enlistment page went to ${page.url()}`);
+      }
+      if (await page.locator('input[type="password"]').count()) throw new SessionExpired('enlistment page showed the login form');
+      const lists = await (await dropDown)?.json().catch(() => null);
+      if (!lists) throw new Error('The enlistment page did not send its settings.');
+      return hasNoEnlistmentRule(lists);
+    } finally {
+      await page.close().catch(() => {});
     }
   }
 

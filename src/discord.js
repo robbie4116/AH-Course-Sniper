@@ -219,7 +219,7 @@ export function createBot({ config, store, getPoller, getAutoEnlist }) {
   /**
    * Owner only: auto-enlist targets. Works in any channel. Replies are public,
    * so the channel sees them; anyone else gets a private refusal and nothing runs.
-   * The bot only ever uses Save & Next, never Final Submit (see src/enlist/).
+   * The bot only uses Save & Next, or Save / Proceed on Add/Drop. Never Final Submit (see src/enlist/).
    */
   async function autoEnlistCommand(interaction) {
     if (interaction.user.id !== config.ownerUserId) return privately(interaction, msg.privateText.ownerOnly());

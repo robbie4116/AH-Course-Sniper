@@ -1,8 +1,13 @@
 // Auto-enlist for the bot owner only: when a check round sees one of the
 // owner's target sections open, change the enlistment with "Save & Next".
 //
+// The page is picked by PickDriver: the enlistment page (step 2, "Save &
+// Next") while enlistment is open, the Apply Add/Drop page ("Save" to add a
+// course, "Proceed" to change a section) after Final Submit. Never Final
+// Submit, never a drop.
+//
 // One attempt:
-//   1. Load step 2 and read what the server says is enlisted (the snapshot).
+//   1. Load the page and read what the server says is enlisted (the snapshot).
 //   2. Plan: which targets can move now without a clash (plan.js).
 //   3. Save once through the page; the guard lets out only the planned list.
 //   4. Load the page again and compare with the snapshot and the plan.
@@ -127,15 +132,16 @@ export class AutoEnlister {
         state = await this.driver.load({ dryRun });
       } catch (err) {
         result.problems.push(
-          err instanceof SessionExpired ? 'Archers Hub was logged out. Will try again next round.' : `Could not load the enlistment page: ${err.message}`,
+          err instanceof SessionExpired ? 'Archers Hub was logged out. Will try again next round.' : `Could not load the enlistment or Add/Drop page: ${err.message}`,
         );
         return result;
       }
       try {
         plan = planSave(targets, state, eligible);
+        if (state.problems?.length) plan.problems.unshift(...state.problems);
         if (plan.problems.length) {
           result.problems.push(...plan.problems);
-          pause('The enlistment page did not match your saved enlistment.');
+          pause(`The ${pageName(state)} did not match your saved enlistment.`);
           return result;
         }
         for (const s of plan.satisfied) {
@@ -167,7 +173,8 @@ export class AutoEnlister {
       }
 
       const step = {
-        changes: plan.changes.map((c) => `${c.course} ${c.fromName ?? '(not enlisted)'} → ${c.toName}`),
+        via: state.via ?? 'enlistment',
+        changes: plan.changes.map((c) => (c.kind === 'add' && !c.fromName ? `${c.course}: add ${c.toName}` : `${c.course} ${c.fromName ?? '(not enlisted)'} → ${c.toName}`)),
         outcome: describeOutcome(outcome),
         diff: describeDiff(state.registered, after.registered, state.codeOf),
         result: null,
@@ -177,6 +184,7 @@ export class AutoEnlister {
       if (sameSelection(after.registered, plan.expected)) {
         // Top choice: target done. Lower choice: keep trying only for the ones above it.
         for (const c of plan.changes) this.#keepOnlyAbove(c.targetId, c.toName, result);
+        if (state.via === 'adddrop') step.seat = seatLines(plan.changes, after);
         if (outcome.kind === 'sent') {
           step.result = 'done';
           continue; // plan again: a waiting target may fit now
@@ -184,6 +192,15 @@ export class AutoEnlister {
         // The planned change is saved, but the bot lost track part-way.
         step.result = 'done-unclear';
         pause('A save went through, but the bot lost track of it part-way. It matches the plan; check it anyway.');
+        return result;
+      }
+      // A section change the site took, but lists as waiting (approval) instead of done.
+      if (
+        outcome.kind === 'sent' &&
+        after.submitted?.size &&
+        plan.changes.every((c) => c.kind === 'change' && after.submitted.get(String(c.courseId)) === String(c.toId))
+      ) {
+        step.result = 'submitted';
         return result;
       }
       if (sameSelection(after.registered, state.registered)) {
@@ -208,6 +225,30 @@ export class AutoEnlister {
   }
 }
 
+const pageName = (state) => (state?.via === 'adddrop' ? 'Add/Drop page' : 'enlistment page');
+
+/**
+ * After an add on Add/Drop: does the seat look held? "Shows as enlisted" (on
+ * the Change of Section list) means yes. Saved but not listed there may be a
+ * draft that only counts after Final Submit. Slot counts are only a hint:
+ * other students move them too.
+ */
+export function seatLines(changes, after) {
+  const lines = [];
+  for (const c of changes) {
+    if (c.kind !== 'add') continue;
+    const id = String(c.courseId);
+    const slotsAfter = after.grid?.find((r) => r.courseId === id)?.options.find((o) => o.id === String(c.toId))?.slots;
+    const slots = Number.isFinite(c.slots) && Number.isFinite(slotsAfter) ? ` (open slots ${c.slots} → ${slotsAfter})` : '';
+    lines.push(
+      after.enlisted?.get(id) === String(c.toId)
+        ? `${c.course} ${c.toName}: seat held. It shows as enlisted${slots}.`
+        : `${c.course} ${c.toName}: saved, but not shown as enlisted yet. It may only count after Final Submit; do that by hand if you want it locked in${slots}.`,
+    );
+  }
+  return lines;
+}
+
 /** Which target sections are open and unrestricted in this round's Course Finder data. */
 export function openTargets(targets, sectionsByCourse) {
   const eligible = new Map();
@@ -226,8 +267,10 @@ export function openTargets(targets, sectionsByCourse) {
 
 export function describeOutcome(o) {
   switch (o?.kind) {
-    case 'sent':
-      return `saved request sent; the site answered ${o.code ?? '(nothing)'}${SAVE_CODES[o.code] ? ` (${SAVE_CODES[o.code]})` : ''}`;
+    case 'sent': {
+      const meaning = o.meaning ?? (o.button ? null : SAVE_CODES[o.code]);
+      return `${o.button ?? 'Save & Next'} request sent; the site answered ${o.code ?? '(nothing)'}${meaning ? ` (${meaning})` : ''}`;
+    }
     case 'blocked':
       return o.check?.ok
         ? 'the bot stopped the save request on purpose (dry run). It matched the plan exactly'
@@ -241,7 +284,7 @@ export function describeOutcome(o) {
     case 'error':
       return `the attempt failed part-way: ${o.reason}`;
     case 'timeout':
-      return 'nothing happened within 45 seconds of pressing Save & Next';
+      return `nothing happened within 45 seconds of pressing ${o.button ?? 'Save & Next'}`;
     default:
       return 'unknown';
   }

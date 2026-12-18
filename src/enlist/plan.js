@@ -146,7 +146,8 @@ function* choices(lists, i = 0, picked = []) {
  * @param {Array<{ id: string, course: string, sections: string[], priority?: 'best'|'any' }>} targets
  *   sections in priority order. priority 'best' (default) keeps trying for higher
  *   sections after landing on a lower one; 'any' is done once in any of them.
- * @param {{ grid: object[], registered: Map<string,string>, schedules: Map<string, object[]|null> }} state
+ * @param {{ grid: object[], registered: Map<string,string>, schedules: Map<string, object[]|null>, oneKindPerSave?: boolean }} state
+ *   A grid row may carry `kind` ('add' | 'change') and `locked` (why it can't be changed now).
  * @param {Map<string, Set<string>>} [eligible]  course -> section names the Course
  *   Finder showed open and unrestricted. A course missing here is not limited.
  * @returns {{
@@ -187,6 +188,12 @@ export function planSave(targets, state, eligible = new Map()) {
       result.satisfied.push({ target, section: currentName });
       continue;
     }
+    // A row the page won't let the bot change (e.g. a course already saved on
+    // Add/Drop, or one that can't be added): wait, with the reason.
+    if (row.locked) {
+      result.waiting.push({ target, reason: row.locked });
+      continue;
+    }
     const wanted = held > 0 ? target.sections.slice(0, held) : target.sections;
     if (held > 0) result.trimmed.push({ target, holding: currentName, sections: wanted });
     const open = eligible.get(target.course);
@@ -212,6 +219,8 @@ export function planSave(targets, state, eligible = new Map()) {
   // priority order. A combined save only when no smaller one works.
   for (let size = 1; size <= Math.min(MAX_COMBINED, active.length); size++) {
     for (const group of combinations(active, size)) {
+      // On Add/Drop, adds and section changes are different requests, so one save holds one kind.
+      if (state.oneKindPerSave && new Set(group.map((a) => a.row.kind)).size > 1) continue;
       for (const picks of choices(group.map((a) => a.candidates))) {
         const expected = new Map(registered);
         group.forEach((a, i) => expected.set(a.row.courseId, picks[i].id));
@@ -221,6 +230,7 @@ export function planSave(targets, state, eligible = new Map()) {
         result.changes = group.map((a, i) => ({
           targetId: a.target.id,
           course: a.target.course,
+          kind: a.row.kind ?? (a.current ? 'change' : 'add'),
           courseId: a.row.courseId,
           chkId: a.row.chkId,
           selId: a.row.selId,

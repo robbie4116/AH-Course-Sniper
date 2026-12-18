@@ -66,7 +66,7 @@ export const commands = [
 
   new SlashCommandBuilder()
     .setName('autoenlist')
-    .setDescription('Bot owner only: enlist automatically when a target section opens (Save & Next only).')
+    .setDescription('Bot owner only: enlist automatically when a target section opens (never Final Submit).')
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
     .addSubcommand((s) =>
       s

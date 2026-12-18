@@ -133,6 +133,24 @@ Archers Hub login, and nobody else's `/watch` can trigger it.
   Right after those, if a target section is open (and not restricted) in the
   Course Finder, the bot opens the enlistment page in a separate tab, step 2,
   sets that row's section, and presses **Save & Next**. Never Final Submit.
+- **After Final Submit** the enlistment page can't be changed, so the bot
+  uses the **Apply Add/Drop** page instead. It notices on its own: after Final
+  Submit the enlistment page loads with no enlistment rule. It checks this in
+  quiet time (about 30 seconds after the bot starts, then every 6 hours), so a
+  real enlist never waits on it and goes straight to the right page. Then:
+  - **A course you're enlisted in** goes through *Change of Section/Schedule*:
+    the bot picks the new section and the reason, presses **Proceed**, and
+    answers **Yes** to its "Are you sure?" question.
+  - **A course you're not enlisted in** goes through *Add/Drop → Add course*:
+    the bot ticks it, picks the section and the reason, and presses **Save**.
+    Never Final Submit.
+  - **Drops are never sent.** Drop courses by hand.
+  - After an add, the report says whether the seat looks held. If the course
+    shows as enlisted, the seat is held. If it's only saved, it may be a draft
+    until Final Submit, which you'd do by hand.
+  - A saved add is locked on the page, so it can't move to a better section
+    until it shows as enlisted.
+  - The site's 5-attempt limit is not counted: the bot follows your targets.
 - It starts in **dry run** mode: everything happens except sending the save.
   Switch with `/autoenlist mode live`. `/autoenlist test` does a dry run now.
   `npm run autoenlist-dry -- GERIZAL S11 S13` does one from the terminal.
@@ -144,12 +162,22 @@ What keeps your other classes safe:
 - The save request is checked before it leaves the browser. It must be
   `IS_FINAL_CONFIRM: 0`, and its course list must be exactly your current
   enlistment plus the planned change. Anything else is blocked.
+- On Add/Drop there are two locks. Inside the page, every save is held back
+  unless the bot armed it just before pressing the button (never in a dry run).
+  On the network, an Add/Drop Save must be `IS_FINAL_CONFIRM: 0`, have no drop
+  in it, and add exactly the planned course(s) plus adds you saved earlier. A
+  Proceed must change exactly the planned course(s), from the current section to
+  the planned one. Payments and anything "final" are always blocked.
+- Adds and section changes never go in one request. Two targets that open
+  together are done one after the other in the same run.
 - Afterwards the bot reloads and compares. A full section just keeps waiting.
   A clash pop-up, an odd answer, or any unplanned change **pauses** auto-enlist
   and pings you; `/autoenlist resume` starts it again.
 
 The code is in `src/enlist/`: `plan.js` (decisions and the request check),
-`driver.js` (the page), `autoEnlist.js` (one run, start to end).
+`driver.js` (the enlistment page), `addDropPlan.js` and `addDropDriver.js` (the
+Add/Drop page), `pickDriver.js` (which page to use), `autoEnlist.js` (one run,
+start to end).
 
 ## Keeping it running
 - **Keep the PC awake.** Turn sleep off; the screen can turn off.
