@@ -35,7 +35,8 @@ export const SAMPLE_SECTIONS = parseSections(
  * @returns {Array<{ label: string, payload: object }>}
  */
 export function buildPreviews({ sections, term, person, channelId, max, intervalSeconds, courseFinderUrl }) {
-  const open = sections.find((s) => openSlots(s) > 0 && !isRestricted(s)) ?? sections[0];
+  const unrestrictedOpen = (s) => openSlots(s) > 0 && !isRestricted(s);
+  const open = sections.find(unrestrictedOpen) ?? SAMPLE_SECTIONS.find(unrestrictedOpen);
   const restricted = sections.find((s) => openSlots(s) > 0 && isRestricted(s)) ?? SAMPLE_SECTIONS.find(isRestricted);
   const full = sections.find((s) => openSlots(s) === 0) ?? sections[0];
   const course = sections[0]?.course ?? 'LCFILIA';
@@ -50,6 +51,7 @@ export function buildPreviews({ sections, term, person, channelId, max, interval
     { label: 'Slot alert, restricted section (public)', payload: msg.slotAlert({ section: restricted, userIds: [person.id], courseFinderUrl, term }) },
     { label: 'Slot alert, restriction lifted (public)', payload: msg.slotAlert({ section: { ...restricted, remark: '' }, userIds: [person.id], courseFinderUrl, term, lifted: true }) },
     { label: 'Slot alert, new section (public)', payload: msg.slotAlert({ section: open, userIds: [person.id], courseFinderUrl, term, isNew: true }) },
+    { label: 'Slot alert, new restricted section (public)', payload: msg.slotAlert({ section: restricted, userIds: [person.id], courseFinderUrl, term, isNew: true }) },
     {
       label: 'Section removed (public, pings its watchers)',
       payload: msg.sectionRemoved({ course, sections: [full.section], ended: [person.id], stillWatching: [person.id], term }),

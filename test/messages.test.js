@@ -42,7 +42,7 @@ test('every preview message stays inside Discord limits', () => {
     intervalSeconds: 90,
     courseFinderUrl: 'https://example.test',
   });
-  assert.equal(previews.length, 43); // 23 general + 20 auto-enlist
+  assert.equal(previews.length, 44); // 24 general + 20 auto-enlist
   for (const p of previews) assertWithinLimits(p.payload);
 });
 
