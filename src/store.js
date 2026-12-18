@@ -3,7 +3,8 @@
 //
 // Shape:
 //   channels: { [guildId]: channelId }
-//   watches:  [{ id, guildId, userId, course, section|null, createdAt, notified: [sectionKey] }]
+//   watches:  [{ id, guildId, userId, course, section|null, createdAt, notified: [sectionKey], missing? }]
+//   sections: { [course]: { [sectionKey]: { section, missing, isNew } } }   sections seen per course (sectionChanges.js)
 //   autoEnlist: { mode: 'dry'|'live', paused: null|{ reason, at },
 //                 targets: [{ id, course, sections: [name, ...], priority: 'best'|'any', createdAt }] }   (owner only)
 
@@ -27,12 +28,13 @@ export class Store {
     try {
       raw = JSON.parse(fs.readFileSync(this.file, 'utf8'));
     } catch (err) {
-      if (err.code === 'ENOENT') return { channels: {}, watches: [], autoEnlist: defaultAutoEnlist() };
+      if (err.code === 'ENOENT') return { channels: {}, watches: [], sections: {}, autoEnlist: defaultAutoEnlist() };
       throw new Error(`Could not read ${this.file}: ${err.message}`);
     }
     const state = {
       channels: raw.channels ?? {},
       watches: raw.watches ?? [],
+      sections: raw.sections ?? {},
       autoEnlist: { ...defaultAutoEnlist(), ...(raw.autoEnlist ?? {}) },
     };
     // Single-server versions kept one channelId and watches without guildId.
@@ -157,6 +159,17 @@ export class Store {
     if (duplicate) return privateText.alreadyWatching(watchName(duplicate));
     if (this.watchesOfUser(userId).length >= max) return privateText.atLimit(max);
     return null;
+  }
+
+  /** Delete these watches (their section is no longer listed). Saved with the round's other changes. */
+  dropWatches(watches) {
+    const drop = new Set(watches);
+    this.state.watches = this.state.watches.filter((w) => !drop.has(w));
+  }
+
+  /** Sections seen per course, for noticing added and removed ones. Changed in place; call save(). */
+  knownSections() {
+    return this.state.sections;
   }
 
   removeWatch(guildId, userId, watchId) {

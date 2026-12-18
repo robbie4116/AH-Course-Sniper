@@ -149,8 +149,9 @@ function counts(sections) {
 
 /**
  * @param {boolean} [p.lifted]  the section was restricted when last pinged, and isn't now
+ * @param {boolean} [p.isNew]  Archers Hub added the section after the bot started checking the course
  */
-export function slotAlert({ section: s, userIds, courseFinderUrl, term, lifted = false }) {
+export function slotAlert({ section: s, userIds, courseFinderUrl, term, lifted = false, isNew = false }) {
   const mode = modality(s.meetings);
   const restricted = isRestricted(s);
   const fields = [];
@@ -160,6 +161,7 @@ export function slotAlert({ section: s, userIds, courseFinderUrl, term, lifted =
 
   const seats = `**${openSlots(s)}** of **${s.capacity}** seats open`;
   const lines = [restricted ? `${RESTRICTED} ${seats} · **Restricted**` : `${OPEN} ${seats}`];
+  if (isNew) lines.push('🆕 New section, added on Archers Hub.');
   if (lifted) lines.push('🔓 No longer restricted.');
   const remark = remarkLine(s);
   if (remark) lines.push(remark);
@@ -167,7 +169,7 @@ export function slotAlert({ section: s, userIds, courseFinderUrl, term, lifted =
 
   const what = restricted ? 'Restricted slot open' : lifted ? 'Restriction lifted' : 'Slot open';
   return {
-    content: `${what} for ${userIds.map(user).join(' ')}`,
+    content: `${isNew ? 'New section · ' : ''}${what} for ${userIds.map(user).join(' ')}`,
     embeds: [
       embed({
         color: restricted ? COLORS.orange : COLORS.green,
@@ -176,6 +178,34 @@ export function slotAlert({ section: s, userIds, courseFinderUrl, term, lifted =
         url: courseFinderUrl,
         description: lines.join('\n'),
         fields,
+      }),
+    ],
+  };
+}
+
+/**
+ * Sections of a watched course that Archers Hub no longer lists.
+ * @param {object} p
+ * @param {string} p.course
+ * @param {string[]} p.sections  section names
+ * @param {string[]} p.stillWatching  people watching the whole course: their watch stays
+ * @param {string[]} p.ended  people whose one-section watch was removed
+ */
+export function sectionRemoved({ course, sections, stillWatching = [], ended = [], term }) {
+  const names = sections.map((name) => `**${course} ${name}**`);
+  const listed = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+  const lines = [`${listed} ${names.length === 1 ? 'is' : 'are'} no longer listed on Archers Hub.`];
+  if (ended.length) lines.push(`Removed from watch lists: ${ended.map(user).join(' ')}`);
+  if (stillWatching.length) lines.push(`Still watching the rest of **${course}**: ${stillWatching.map(user).join(' ')}`);
+  const title = `${plural(sections.length, 'section')} removed from ${course}`;
+  return {
+    content: `${names.length === 1 ? 'Section' : 'Sections'} removed for ${[...new Set([...ended, ...stillWatching])].map(user).join(' ')}`,
+    embeds: [
+      embed({
+        color: COLORS.orange,
+        author: { name: term ? `Archers Hub · ${term}` : 'Archers Hub' },
+        title,
+        description: lines.join('\n'),
       }),
     ],
   };
@@ -435,6 +465,8 @@ export function help({ max, channelId, intervalSeconds }) {
             value: [
               '• Any course offered this term works. Start typing its code to see suggestions.',
               '• You get one ping per opening. If the section fills and opens again, you get pinged again.',
+              '• Watching a whole course covers sections added later. Their ping says 🆕 New section.',
+              "• If a section is taken down, you're told. A watch on just that section is removed.",
               '• Slots go fast. Enlist as soon as you see the ping.',
             ].join('\n'),
           },

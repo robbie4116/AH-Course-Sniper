@@ -95,10 +95,13 @@ import { Poller } from '../src/poller.js';
 /** Runs one check round with fake Chrome and store; returns what happened, in order. */
 async function oneRound({ watched, targets, failing = [] }) {
   const events = [];
+  const known = {};
   const watches = watched.map((course, i) => ({ id: `w${i}`, guildId: 'g1', userId: `u${i}`, course, section: null, notified: [] }));
   const store = {
     watchedCourses: () => [...new Set([...watched, ...targets])],
     allWatches: () => watches,
+    knownSections: () => known,
+    dropWatches: () => {},
     save: () => {},
   };
   const session = {

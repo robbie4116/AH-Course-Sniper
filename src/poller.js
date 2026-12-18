@@ -3,6 +3,7 @@
 // watchers about sections that went from full to open.
 
 import { ApiTimeout, fetchSections, openSlots, probeSession, SessionExpired, isRestricted } from './courseFinder.js';
+import { clearNewOnceOpen, forgetUnwatched, isNewSection, trackSections } from './sectionChanges.js';
 import { sleep } from './browser.js';
 import { log } from './log.js';
 
@@ -29,11 +30,12 @@ export const alertKey = (s) => (isRestricted(s) ? `${s.key}#r` : s.key);
  *
  * @param {Array<object>} watches
  * @param {Map<string, Array<object>>} sectionsByCourse  courses that failed to load are absent
- * @returns {{ alerts: Array<{ guildId: string, section: object, userIds: string[], lifted: boolean }>, changed: boolean }}
+ * @param {object} [known]  sections seen before, per course (see sectionChanges.js); marks new sections
+ * @returns {{ alerts: Array<{ guildId: string, section: object, userIds: string[], lifted: boolean, isNew: boolean }>, changed: boolean }}
  *   one alert per server per section, listing that server's watchers
  *   (two if some were told it was restricted and others hear of it first now)
  */
-export function planAlerts(watches, sectionsByCourse) {
+export function planAlerts(watches, sectionsByCourse, known = {}) {
   const alerts = new Map(); // `${guildId}|${alertKey}|${lifted}` -> alert
   let changed = false;
 
@@ -51,7 +53,7 @@ export function planAlerts(watches, sectionsByCourse) {
       if (isRestricted(s) && before.has(s.key)) continue; // pinged while unrestricted: no news
       const lifted = !isRestricted(s) && before.has(`${s.key}#r`);
       const id = `${watch.guildId}|${key}|${lifted}`;
-      if (!alerts.has(id)) alerts.set(id, { guildId: watch.guildId, section: s, userIds: new Set(), lifted });
+      if (!alerts.has(id)) alerts.set(id, { guildId: watch.guildId, section: s, userIds: new Set(), lifted, isNew: isNewSection(known, s) });
       alerts.get(id).userIds.add(watch.userId);
     }
 
@@ -374,8 +376,15 @@ export class Poller {
 
     // Alerts for every course, targets included, once all are searched.
     const watches = this.store.allWatches().filter((w) => roundWatches.has(w));
-    const { alerts, changed } = planAlerts(watches, sectionsByCourse);
-    if (changed) this.store.save();
+    const known = this.store.knownSections();
+    const tracked = trackSections(known, watches, sectionsByCourse);
+    if (tracked.endedWatches.length) this.store.dropWatches(tracked.endedWatches);
+    const ended = new Set(tracked.endedWatches);
+    const { alerts, changed } = planAlerts(watches.filter((w) => !ended.has(w)), sectionsByCourse, known);
+    const cleared = clearNewOnceOpen(known, sectionsByCourse);
+    const forgot = forgetUnwatched(known, this.store.watchedCourses());
+    if (changed || tracked.changed || cleared || forgot) this.store.save();
+    if (tracked.notices.length) await this.notify.sectionsRemoved(tracked.notices);
     if (alerts.length) await this.notify.alerts(alerts);
 
     this.status.lastRoundOk = sectionsByCourse.size === courses.length;

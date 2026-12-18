@@ -49,6 +49,11 @@ export function buildPreviews({ sections, term, person, channelId, max, interval
     { label: 'Slot alert (public, pings the watchers)', payload: msg.slotAlert({ section: open, userIds: [person.id], courseFinderUrl, term }) },
     { label: 'Slot alert, restricted section (public)', payload: msg.slotAlert({ section: restricted, userIds: [person.id], courseFinderUrl, term }) },
     { label: 'Slot alert, restriction lifted (public)', payload: msg.slotAlert({ section: { ...restricted, remark: '' }, userIds: [person.id], courseFinderUrl, term, lifted: true }) },
+    { label: 'Slot alert, new section (public)', payload: msg.slotAlert({ section: open, userIds: [person.id], courseFinderUrl, term, isNew: true }) },
+    {
+      label: 'Section removed (public, pings its watchers)',
+      payload: msg.sectionRemoved({ course, sections: [full.section], ended: [person.id], stillWatching: [person.id], term }),
+    },
     { label: '/watch on a full section (public)', payload: msg.watchAdded({ watch: watchFull, person: who, sections: [full] }) },
     { label: '/watch on a section that is open now (public)', payload: msg.watchAdded({ watch: watchOpen, person: who, sections: [open] }) },
     { label: '/watch on a whole course (public)', payload: msg.watchAdded({ watch: watchAny, person: who, sections }) },

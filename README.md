@@ -91,6 +91,18 @@ filters that list on your PC, so it sends nothing to Archers Hub. For the first
 few seconds after startup, before the list has loaded, it suggests the GE and
 LC courses only. A code that isn't suggested can still be typed in full.
 
+### Added and removed sections
+The bot remembers which sections each watched course had (`sections` in
+`data/state.json`), so it notices when Archers Hub adds or takes one down.
+- **Added:** a whole-course watch already covers it. Its first open-slot ping
+  says 🆕 New section. A new section that starts full pings once a seat opens.
+- **Removed:** after a section is missing for 3 checks in a row (about 5
+  minutes), the bot posts a notice. Whole-course watchers are told and keep
+  their watch. A watch on just that section is deleted, and its owner is told.
+- An empty section list is ignored (it could be a glitch). If none of the
+  remembered sections are listed any more, e.g. at a new term, the bot starts
+  over for that course without announcing anything.
+
 Messages are embeds (cards with a colored bar). Results are public, so everyone
 in the channel sees them. Mistakes are small red cards visible only to the person
 who made them: a wrong course code or section, a duplicate, the watch limit, or
@@ -156,6 +168,7 @@ The code is in `src/enlist/`: `plan.js` (decisions and the request check),
 - `src/browser.js` starts Chrome, hides and shows its window, detects logouts and re-logs in with Google.
 - `src/courseFinder.js` reads sections through the Course Finder API (`GetAllDropDownList`, `GetCourseList`, `GetCFData`).
 - `src/poller.js` runs the check loop and decides who to ping, per server.
+- `src/sectionChanges.js` notices sections Archers Hub adds or removes.
 - `src/discord.js` handles commands and decides what is public or private.
 - `src/messages.js` holds the text of every message; `src/format.js` formats schedules.
 - `src/store.js` saves each server's channel and everyone's watches in `data/state.json`.

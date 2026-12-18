@@ -12,6 +12,7 @@ function deferred() {
 }
 
 function makePoller({ courses = [], fetchSections, probeSession = async () => true, ...rest } = {}) {
+  const known = {};
   const watches = courses.map((course, i) => ({ id: `w${i}`, guildId: 'g', userId: 'u', course, section: null, notified: [] }));
   return new Poller({
     session: {
@@ -20,7 +21,7 @@ function makePoller({ courses = [], fetchSections, probeSession = async () => tr
       setNeedsHuman: async () => {},
       ensureLoggedIn: async (probe) => ((await probe({})) ? { ok: true } : { ok: false, reason: 'needs a human' }),
     },
-    store: { watchedCourses: () => courses, allWatches: () => watches, save() {} },
+    store: { watchedCourses: () => courses, allWatches: () => watches, knownSections: () => known, dropWatches() {}, save() {} },
     intervalMs: 60_000,
     notify: { alerts: async () => {}, sessionProblem: async () => {}, sessionRecovered: async () => {} },
     api: { fetchSections, probeSession },

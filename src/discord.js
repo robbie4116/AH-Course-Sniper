@@ -432,13 +432,25 @@ export function createBot({ config, store, getPoller, getAutoEnlist }) {
   const notify = {
     async alerts(list) {
       const term = currentTermName();
-      for (const { guildId, section, userIds, lifted } of list) {
-        const payload = msg.slotAlert({ section, userIds, lifted, courseFinderUrl: config.courseFinderUrl, term });
+      for (const { guildId, section, userIds, lifted, isNew } of list) {
+        const payload = msg.slotAlert({ section, userIds, lifted, isNew, courseFinderUrl: config.courseFinderUrl, term });
         const sent = await sendToGuild(guildId, payload, userIds).catch((err) => {
           log.error(`Could not send alert in server ${guildId}:`, err.message);
           return false;
         });
         if (!sent) log.warn(`No usable bot channel in server ${guildId}; alert for ${section.course} ${section.section} not delivered.`);
+      }
+    },
+    async sectionsRemoved(list) {
+      const term = currentTermName();
+      for (const notice of list) {
+        const payload = msg.sectionRemoved({ ...notice, term });
+        const pings = [...new Set([...notice.ended, ...notice.stillWatching])];
+        const sent = await sendToGuild(notice.guildId, payload, pings).catch((err) => {
+          log.error(`Could not send removed-section notice in server ${notice.guildId}:`, err.message);
+          return false;
+        });
+        if (!sent) log.warn(`No usable bot channel in server ${notice.guildId}; removed-section notice for ${notice.course} not delivered.`);
       }
     },
     async sessionProblem(reason) {
